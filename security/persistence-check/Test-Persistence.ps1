@@ -49,7 +49,7 @@ param(
     # Remote tools that are expected (regex on the product name), never a finding.
     [string]$AllowedTools = "Syncro|RepairTech|Kabuto|Splashtop|Bitdefender",
     # Known unsigned binaries (regex on the full path): never a finding for services/tasks/autostart.
-    [string]$AllowedUnsigned = '\\Virtio-Win\\|\\Qemu-ga\\|\\Gladinet Cloud Enterprise\\monitor\\GladinetCloudMonitor\.exe$|\\hMailServer\\Bin\\hMailServer\.exe$|\\Npcap\\CheckStatus\.bat$',
+    [string]$AllowedUnsigned = '\\Virtio-Win\\|\\Qemu-ga\\|\\Gladinet Cloud Enterprise\\monitor\\GladinetCloudMonitor\.exe$|\\_?hMailServer\\Bin\\hMailServer\.exe$|\\Npcap\\CheckStatus\.bat$',
     # The slow file checks stop at this total runtime, below Syncro's timeout.
     [int]$MaxRuntimeMinutes = 8
 )
