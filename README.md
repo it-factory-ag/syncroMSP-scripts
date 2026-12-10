@@ -43,6 +43,7 @@ New scripts go into a topic folder: `identity/` (Entra ID, Windows Hello, sign-i
 | `maintenance/temp-ssh-access/Disable-TempSSHAccess.ps1` | Immediately reverts `Enable-TempSSHAccess.ps1` (stops `sshd`, restores its original startup type, closes the firewall rule, removes any deployed SSH key, removes the auto-disable task); safe to run even if no session is active; `maintenance/temp-ssh-access/syncro_wrapper_disable_temp_ssh_access.ps1` is the thin wrapper to paste into SyncroMSP |
 | `maintenance/bitdefender-diag/Debug-BitdefenderPortLeak.ps1` | Diagnostic for TCP ephemeral port exhaustion caused by Bitdefender GravityZone (`EPSecurityService`): `-Mode Install` registers a one-time boot task that monitors the connection build-up from boot locally and packs a ZIP for Bitdefender support, `-Mode Upload` attaches the ZIP to the asset; `maintenance/bitdefender-diag/syncro_wrapper_bitdefender_diag.ps1` is the thin wrapper to paste into SyncroMSP |
 | `security/nemesiis-check/Test-NemesIIS.ps1` | Read-only check for CVE-2026-142748 ("NemesIIS", pre-auth RCE in IIS / ASP.NET on .NET Framework): exposure (IIS + ASP.NET), patch state (December 2026 .NET update, pending reboot), hunting (w3wp child processes, changed webroot files, IIS log patterns); alerts if vulnerable or if hunting finds leads. Paste `syncro_wrapper_nemesiis_check.ps1` into Syncro |
+| `security/persistence-check/Test-Persistence.ps1` | Read-only hunt for attacker persistence ("has someone settled in?"): logging gaps, webshells in IIS webroots, unsigned IIS modules, services, scheduled tasks, autostart/IFEO/accessibility binaries, WMI subscriptions, local admins, remote access tools, Defender exclusions, unsigned dropped files, suspicious outbound connections; alerts on findings. Paste `syncro_wrapper_persistence_check.ps1` into Syncro |
 
 ---
 
@@ -328,6 +329,28 @@ Checks:
 - Hunting within `LookbackDays`, only when IIS is installed: shell/recon processes started by `w3wp.exe` (Security 4688 and Sysmon 1, filtered by XPath on the w3wp parent path so only those events are read; reports when neither is logged), script/config/bin files changed in the webroots, IIS log lines with cookieless session markers (`(S(...))` etc.) or path traversal. Cookieless markers are always reported; path traversal counts only in the URL path (`cs-uri-stem`, not the query string) and only if not answered with 400/404 or a redirect, everything else is counted as scanner noise. Only hits from `LeadSince` (2026-12-01) on are leads; older hits within `LookbackDays` are listed as info and do not alert. The log patterns are derived from the published attack chain, not official IoCs.
 
 Verdict and exit code: `NOT AFFECTED` / `PATCHED` → exit 0; `VULNERABLE` (no December .NET update found, or reboot pending) or `REVIEW (...)` (hunting leads) → `Rmm-Alert` category `NemesIIS`, exit 1. Full hit lists are written to `C:\ProgramData\ITFactory\NemesIIS\` and attached to the asset with `Upload-File`. Internet exposure is not visible from the host: check port forwards on the firewall.
+
+---
+
+### `security/persistence-check/Test-Persistence.ps1`
+
+Read-only hunt for attacker persistence on a Windows server or client. Looks at the current state of the machine, not at exploit attempts, so it works after any web/RCE vulnerability (written after NemesIIS). Not run directly in Syncro: `syncro_wrapper_persistence_check.ps1` is the thin wrapper to paste into **Scripting → Scripts**. Run as SYSTEM.
+
+Optional Script Variables: `Since` (`yyyy-MM-dd`, start of the window; empty = 90 days back), `AllowedTools` (regex of expected remote tools, default `Syncro|RepairTech|Kabuto|Splashtop|Bitdefender`), `MaxRuntimeMinutes` (default 8, the file scans stop there and report `INCOMPLETE`).
+
+Checks, printed per phase with elapsed time:
+1. Logging health: Security/System log cleared (1102/104), audit policy changes (4719), 4688 process auditing stalled (> 6 h without events), Security log full, IIS logging disabled or stopped per site (> 7 days without a log file).
+2. Webshells: script files in all IIS webroots; files with webshell code (`Process.Start`, `Assembly.Load(`, `WScript.Shell`, `eval(Request` ...), and files changed since `Since` that are not part of a bulk update (≤ 2 files in the same minute).
+3. IIS native global modules not validly signed.
+4. Services, 5. non-Microsoft scheduled tasks, 6. Run/RunOnce keys (machine and loaded user hives): unsigned binary, or interpreter (`powershell`, `cmd`, `mshta`, `rundll32` ...) with suspicious arguments (`-enc`, `FromBase64`, `DownloadString`, URLs, hidden window). Services installed since `Since` (System 7045) are listed. Also Winlogon `Shell`/`Userinit`, IFEO debuggers, replaced accessibility binaries (`sethc`, `utilman` ...).
+7. WMI event consumers other than the built-in SCM consumer.
+8. Local administrators and enabled local users with password dates (info only: LAPS also rotates passwords).
+9. Remote access / tunnel tools (AnyDesk, ScreenConnect, ngrok, cloudflared ...) installed since `Since` or running, unless in `AllowedTools`.
+10. Defender exclusions on staging folders, drive roots or executable extensions.
+11. Unsigned executables/scripts created since `Since` in ProgramData, Users\Public, Windows\Temp, PerfLogs, Windows\Tasks (Syncro/RMM folders and our own Syncro scripts are skipped).
+12. Established connections to public IPs by interpreters or unsigned binaries from staging folders (`w3wp` connections are listed but not alerted: Exchange and Gladinet talk to cloud services).
+
+Verdict: `CLEAN` → exit 0; `REVIEW` → `Rmm-Alert` category `Persistence` (first findings in the body), exit 1. Findings are leads: vendor software also ships unsigned binaries. `CLEAN` means no traces found, not proof: fileless access through an unpatched web app leaves none. The full report (including info lines not printed in Syncro) goes to `C:\ProgramData\ITFactory\Persistence\` and is attached to the asset with `Upload-File`.
 
 ---
 
