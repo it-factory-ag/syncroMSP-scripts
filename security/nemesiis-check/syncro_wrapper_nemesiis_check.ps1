@@ -18,7 +18,7 @@ Test-NemesIIS.ps1 is the source of truth for the logic.
 #   LookbackDays (hunting window for event logs, webroot files and IIS logs)
 if (-not $LookbackDays) { $LookbackDays = 30 }
 
-Import-Module $env:SyncroModule
+Import-Module $env:SyncroModule -WarningAction SilentlyContinue
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 

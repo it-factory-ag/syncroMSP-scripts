@@ -56,7 +56,7 @@ $scriptVersion = & {
     } catch { "unknown" }
 }
 
-Import-Module $env:SyncroModule
+Import-Module $env:SyncroModule -WarningAction SilentlyContinue
 
 $PatchDate  = [datetime]"2026-12-08"
 $since      = (Get-Date).AddDays(-$LookbackDays)
@@ -71,12 +71,12 @@ $iisInstalled = [bool]$w3svc
 # ASP.NET features: Server SKUs via Get-WindowsFeature, clients via Get-WindowsOptionalFeature.
 $aspNetFeatures = @()
 if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
-    $aspNetFeatures = Get-WindowsFeature -Name Web-Asp-Net, Web-Asp-Net45 -ErrorAction SilentlyContinue |
-        Where-Object InstallState -eq 'Installed' | ForEach-Object Name
+    $aspNetFeatures = @(Get-WindowsFeature -Name Web-Asp-Net, Web-Asp-Net45 -ErrorAction SilentlyContinue |
+        Where-Object InstallState -eq 'Installed' | ForEach-Object Name)
 } else {
-    $aspNetFeatures = Get-WindowsOptionalFeature -Online -ErrorAction SilentlyContinue |
+    $aspNetFeatures = @(Get-WindowsOptionalFeature -Online -ErrorAction SilentlyContinue |
         Where-Object { $_.FeatureName -in 'IIS-ASPNET', 'IIS-ASPNET45' -and $_.State -eq 'Enabled' } |
-        ForEach-Object FeatureName
+        ForEach-Object FeatureName)
 }
 
 $sites = @(); $pools = @()
@@ -87,13 +87,13 @@ if ($iisInstalled -and (Test-Path $appHost)) {
         $ah = $cfg.configuration.'system.applicationHost'
         $defaultClr = $ah.applicationPools.applicationPoolDefaults.managedRuntimeVersion
         if ($null -eq $defaultClr) { $defaultClr = 'v4.0' }
-        $pools = foreach ($p in $ah.applicationPools.add) {
+        $pools = @(foreach ($p in $ah.applicationPools.add) {
             $clr = if ($null -ne $p.managedRuntimeVersion) { $p.managedRuntimeVersion } else { $defaultClr }
             [pscustomobject]@{ Name = $p.name; Clr = $(if ($clr) { $clr } else { 'No Managed Code' }) }
-        }
+        })
         $defaultLogDir = $ah.sites.siteDefaults.logFile.directory
         if (-not $defaultLogDir) { $defaultLogDir = '%SystemDrive%\inetpub\logs\LogFiles' }
-        $sites = foreach ($s in $ah.sites.site) {
+        $sites = @(foreach ($s in $ah.sites.site) {
             $root = $s.application | Where-Object path -eq '/' | Select-Object -First 1
             $vdir = $root.virtualDirectory | Where-Object path -eq '/' | Select-Object -First 1
             $logDir = if ($s.logFile.directory) { $s.logFile.directory } else { $defaultLogDir }
@@ -102,13 +102,16 @@ if ($iisInstalled -and (Test-Path $appHost)) {
                 Name     = $s.name
                 Bindings = (@($s.bindings.binding) | ForEach-Object { "$($_.protocol) $($_.bindingInformation)" }) -join ', '
                 Path     = [Environment]::ExpandEnvironmentVariables([string]$vdir.physicalPath)
-                Pool     = $(if ($root.applicationPool) { $root.applicationPool } else { 'DefaultAppPool' })
+                Pool     = $(if ($root.applicationPool) { $root.applicationPool }
+                             elseif ($s.applicationDefaults.applicationPool) { $s.applicationDefaults.applicationPool }
+                             elseif ($ah.sites.applicationDefaults.applicationPool) { $ah.sites.applicationDefaults.applicationPool }
+                             else { 'DefaultAppPool' })
                 LogDir   = Join-Path ([Environment]::ExpandEnvironmentVariables($logDir)) "W3SVC$($s.id)"
                 AllPaths = @($s.application | ForEach-Object { $_.virtualDirectory } |
                              ForEach-Object { [Environment]::ExpandEnvironmentVariables([string]$_.physicalPath) } |
                              Where-Object { $_ } | Select-Object -Unique)
             }
-        }
+        })
     } catch {
         Add-Detail "WARN: could not parse applicationHost.config: $($_.Exception.Message)"
     }
@@ -123,9 +126,9 @@ try {
     $searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
     $count = $searcher.GetTotalHistoryCount()
     if ($count -gt 0) {
-        $netUpdates = $searcher.QueryHistory(0, $count) |
+        $netUpdates = @($searcher.QueryHistory(0, $count) |
             Where-Object { $_.Title -match '\.NET Framework' -and $_.Date -ge $PatchDate -and $_.ResultCode -in 2, 3 } |
-            ForEach-Object { [pscustomobject]@{ Date = $_.Date.ToLocalTime(); Title = $_.Title } }
+            ForEach-Object { [pscustomobject]@{ Date = $_.Date.ToLocalTime(); Title = $_.Title } })
     }
 } catch {
     Add-Detail "WARN: Windows Update history not readable: $($_.Exception.Message)"
@@ -148,28 +151,45 @@ $systemWeb = foreach ($fw in 'Framework', 'Framework64') {
 $patched = ($netUpdates.Count -gt 0) -and -not $rebootPending
 
 # ---------------------------------------------------------------- 3. Hunting
-# Processes started by the IIS worker. Read by field name from the event XML, so it
-# works on German Windows too. 4688 only exists if process creation auditing is on.
+# Only on IIS machines: without IIS there is no w3wp.exe and no webroot, and reading
+# 30 days of Security log would only cost time.
+# Processes started by the IIS worker. The event log filters on the parent path itself
+# (XPath), so only w3wp children are read instead of every 4688 event of the period.
+# XPath needs an exact value: the known w3wp paths (64-bit and 32-bit app pools, both
+# System32 spellings) are listed. Fields are read by name, so German Windows works too.
+# 4688 only exists if process creation auditing is on.
 $childHits = @()
-$shellPattern = '\\(cmd|powershell|pwsh|rundll32|regsvr32|certutil|mshta|wscript|cscript|bitsadmin|whoami|net1?|nltest|curl|wget)\.exe$'
-$sources = @(
-    @{ Filter = @{ LogName = 'Security'; Id = 4688; StartTime = $since }; Child = 'NewProcessName'; Parent = 'ParentProcessName'; Cmd = 'CommandLine' },
-    @{ Filter = @{ LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 1; StartTime = $since }; Child = 'Image'; Parent = 'ParentImage'; Cmd = 'CommandLine' }
-)
 $auditSources = @()
-foreach ($src in $sources) {
-    try {
-        $events = Get-WinEvent -FilterHashtable $src.Filter -ErrorAction Stop
-        $auditSources += $src.Filter.LogName
+$shellPattern = '\\(cmd|powershell|pwsh|rundll32|regsvr32|certutil|mshta|wscript|cscript|bitsadmin|whoami|net1?|nltest|curl|wget)\.exe$'
+if ($iisInstalled) {
+    $ms = [int64]$LookbackDays * 86400000
+    $w3wpPaths = @(
+        "$env:windir\System32\inetsrv\w3wp.exe",
+        "$env:windir\system32\inetsrv\w3wp.exe",
+        "$env:windir\SysWOW64\inetsrv\w3wp.exe"
+    ) | Select-Object -Unique
+    $sources = @(
+        @{ Log = 'Security'; Id = 4688; Child = 'NewProcessName'; Parent = 'ParentProcessName'; Cmd = 'CommandLine' },
+        @{ Log = 'Microsoft-Windows-Sysmon/Operational'; Id = 1; Child = 'Image'; Parent = 'ParentImage'; Cmd = 'CommandLine' }
+    )
+    foreach ($src in $sources) {
+        $timeXp = "*[System[(EventID=$($src.Id)) and TimeCreated[timediff(@SystemTime) <= $ms]]]"
+        # Cheap presence check (newest event only): tells "auditing off" apart from "no hits".
+        try {
+            Get-WinEvent -LogName $src.Log -FilterXPath $timeXp -MaxEvents 1 -ErrorAction Stop | Out-Null
+            $auditSources += $src.Log
+        } catch { continue }
+        $parentXp = ($w3wpPaths | ForEach-Object { "Data[@Name='$($src.Parent)']='$_'" }) -join ' or '
+        try {
+            $events = Get-WinEvent -LogName $src.Log -FilterXPath "$timeXp and *[EventData[$parentXp]]" -ErrorAction Stop
+        } catch { $events = @() }   # NoMatchingEventsFound = no w3wp children
         foreach ($e in $events) {
             $data = @{}
             ([xml]$e.ToXml()).Event.EventData.Data | ForEach-Object { $data[$_.Name] = $_.'#text' }
-            if ($data[$src.Parent] -match '\\w3wp\.exe$' -and $data[$src.Child] -match $shellPattern) {
+            if ($data[$src.Child] -match $shellPattern) {
                 $childHits += "$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm')) $($data[$src.Child]) $($data[$src.Cmd])"
             }
         }
-    } catch {
-        # No events in range or log missing: not an error, noted below.
     }
 }
 if ($childHits.Count -gt 0) { $findings.Add("w3wp.exe started $($childHits.Count) shell/recon process(es)") }
@@ -185,19 +205,33 @@ foreach ($p in $webPaths) {
 if ($fileHits.Count -gt 0) { $findings.Add("$($fileHits.Count) script/config/bin file(s) changed in webroots (deployment or webshell?)") }
 
 # IIS logs: cookieless session markers like (S(...)) / (A(...)) / (F(...)) and path traversal.
+# Requests answered with 404/400 are skipped: that is generic internet scanner noise
+# (.env, pearcmd, cgi-bin) that never reached ASP.NET code. The sc-status column is taken
+# from the #Fields header of each log file, since its position depends on the log config.
 $logPattern = '\([SAFX]\([^)]*\)\)|%2e%2e|%252e|\.\.[/\\]|%5c\.\.'
 $logHits = @()
+$logNoise = 0
 foreach ($dir in @($sites | ForEach-Object LogDir | Select-Object -Unique)) {
     if (-not (Test-Path $dir)) { continue }
     $logs = Get-ChildItem $dir -Filter *.log -File -ErrorAction SilentlyContinue | Where-Object LastWriteTime -ge $since
     foreach ($log in $logs) {
-        $logHits += Select-String -Path $log.FullName -Pattern $logPattern -ErrorAction SilentlyContinue |
-            Where-Object { $_.Line -notmatch '^#' } |
-            Select-Object -First 200 |
-            ForEach-Object { "$($log.Name): $($_.Line)" }
+        $statusIdx = -1
+        $fileHitCount = 0
+        foreach ($m in (Select-String -Path $log.FullName -Pattern "^#Fields:|$logPattern" -ErrorAction SilentlyContinue)) {
+            if ($m.Line -like '#Fields:*') {
+                $statusIdx = [array]::IndexOf(($m.Line -split ' ' | Select-Object -Skip 1), 'sc-status')
+                continue
+            }
+            if ($m.Line -like '#*') { continue }
+            if ($statusIdx -ge 0) {
+                $status = ($m.Line -split ' ')[$statusIdx]
+                if ($status -in '404', '400') { $logNoise++; continue }
+            }
+            if ($fileHitCount -lt 200) { $logHits += "$($log.Name): $($m.Line)"; $fileHitCount++ }
+        }
     }
 }
-if ($logHits.Count -gt 0) { $findings.Add("$($logHits.Count) IIS log line(s) with cookieless markers or path traversal") }
+if ($logHits.Count -gt 0) { $findings.Add("$($logHits.Count) IIS log line(s) with cookieless markers or path traversal (not 404/400)") }
 
 # ---------------------------------------------------------------- Verdict + output
 if (-not $exposed) {
@@ -233,9 +267,14 @@ foreach ($v in $systemWeb) { Write-Host "System.Web.dll $v" }
 Write-Host "Compare System.Web.dll with the fixed builds for this OS in the Security Update Guide (CVE-2026-142748)."
 Write-Host ""
 Write-Host "--- Hunting (last $LookbackDays days)"
-Write-Host "Process audit sources with events: $(if ($auditSources) { $auditSources -join ', ' } else { 'none (4688 auditing off, no Sysmon): w3wp child processes NOT checked' })"
+if (-not $iisInstalled) {
+    Write-Host "Skipped: no IIS"
+} else {
+    Write-Host "Process audit sources with events: $(if ($auditSources) { $auditSources -join ', ' } else { 'none (4688 auditing off, no Sysmon): w3wp child processes NOT checked' })"
+}
 foreach ($h in ($childHits | Select-Object -First 15)) { Write-Host "CHILD $h" }
 foreach ($h in ($fileHits  | Select-Object -First 15)) { Write-Host "FILE  $h" }
+if ($logNoise -gt 0) { Write-Host "IIS log: $logNoise matching line(s) with status 404/400 ignored (scanner noise)" }
 foreach ($h in ($logHits   | Select-Object -First 15)) { Write-Host "LOG   $(if ($h.Length -gt 300) { $h.Substring(0, 300) + '...' } else { $h })" }
 foreach ($d in $details) { Write-Host $d }
 
