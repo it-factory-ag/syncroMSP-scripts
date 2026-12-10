@@ -267,12 +267,15 @@ if (-not $iisInstalled) {
     Write-Step "webroots: $($webPaths.Count) path(s), $($fileHits.Count) changed file(s)"
     foreach ($h in ($fileHits | Select-Object -First 15)) { Write-Host "FILE  $h" }
 
-    # 3c. IIS logs, newest first (the days after the 2026-12-08 patch matter most):
-    # cookieless session markers like (S(...)) / (A(...)) / (F(...)) and path traversal.
-    # Requests answered with 404/400 are skipped: generic internet scanner noise (.env,
-    # pearcmd, cgi-bin) that never reached ASP.NET code. The sc-status column is taken
-    # from the #Fields header of each file, since its position depends on the log config.
-    $logPattern = '\([SAFX]\([^)]*\)\)|%2e%2e|%252e|\.\.[/\\]|%5c\.\.'
+    # 3c. IIS logs, newest first (the days after the 2026-12-08 patch matter most).
+    # Cookieless session markers like (S(...)) / (A(...)) / (F(...)) are the NemesIIS
+    # signal and are always reported, whatever the response. Path traversal alone is
+    # mostly generic scanner noise (.env, pearcmd, cgi-bin, OpenVAS): reported only if
+    # the response was not 400/404 and not a redirect (http->https). The sc-status column
+    # is taken from the #Fields header of each file; its position depends on the config.
+    $cookielessPattern = '\([SAFX]\([^)]*\)\)'
+    $logPattern = $cookielessPattern + '|%2e%2e|%252e|\.\.[/\\]|%5c\.\.'
+    $noiseStatus = '400', '404', '301', '302', '307', '308'
     $logs = @(@(foreach ($dir in @($sites | ForEach-Object LogDir | Select-Object -Unique)) {
         if (Test-Path $dir) { Get-ChildItem $dir -Filter *.log -File -ErrorAction SilentlyContinue | Where-Object LastWriteTime -ge $since }
     }) | Sort-Object LastWriteTime -Descending)
@@ -290,21 +293,21 @@ if (-not $iisInstalled) {
                 continue
             }
             if ($m.Line -like '#*') { continue }
-            if ($statusIdx -ge 0) {
+            if ($statusIdx -ge 0 -and $m.Line -notmatch $cookielessPattern) {
                 $status = ($m.Line -split ' ')[$statusIdx]
-                if ($status -in '404', '400') { $logNoise++; continue }
+                if ($status -in $noiseStatus) { $logNoise++; continue }
             }
             if ($fileHitCount -lt 200) { $logHits += "$($log.Name): $($m.Line)"; $fileHitCount++ }
         }
         $logsDone++
     }
-    Write-Step "IIS logs: $logsDone of $($logs.Count) file(s) scanned ($([math]::Round(($logs | Select-Object -First $logsDone | Measure-Object Length -Sum).Sum / 1MB)) MB), $($logHits.Count) hit(s), $logNoise 404/400 line(s) ignored"
+    Write-Step "IIS logs: $logsDone of $($logs.Count) file(s) scanned ($([math]::Round(($logs | Select-Object -First $logsDone | Measure-Object Length -Sum).Sum / 1MB)) MB), $($logHits.Count) hit(s), $logNoise traversal line(s) with 400/404/redirect ignored"
     foreach ($h in ($logHits | Select-Object -First 15)) { Write-Host "LOG   $(if ($h.Length -gt 300) { $h.Substring(0, 300) + '...' } else { $h })" }
 }
 
 if ($childHits.Count -gt 0) { $findings.Add("w3wp.exe started $($childHits.Count) shell/recon process(es)") }
 if ($fileHits.Count -gt 0)  { $findings.Add("$($fileHits.Count) script/config/bin file(s) changed in webroots (deployment or webshell?)") }
-if ($logHits.Count -gt 0)   { $findings.Add("$($logHits.Count) IIS log line(s) with cookieless markers or path traversal (not 404/400)") }
+if ($logHits.Count -gt 0)   { $findings.Add("$($logHits.Count) IIS log line(s) with cookieless markers, or path traversal not answered with 400/404/redirect") }
 foreach ($i in $incomplete) { $findings.Add("INCOMPLETE: $i") }
 
 # ---------------------------------------------------------------- Final verdict
