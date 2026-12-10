@@ -42,6 +42,7 @@ New scripts go into a topic folder: `identity/` (Entra ID, Windows Hello, sign-i
 | `maintenance/temp-ssh-access/Enable-TempSSHAccess.ps1` | Temporarily enables OpenSSH Server for a remote support session (installs the capability if missing, starts `sshd`, opens the firewall rule, optionally deploys an `-SshPublicKey`); auto-disables itself again after `-DurationMinutes` (default 60) via a one-time Scheduled Task; `maintenance/temp-ssh-access/syncro_wrapper_enable_temp_ssh_access.ps1` is the thin wrapper to paste into SyncroMSP |
 | `maintenance/temp-ssh-access/Disable-TempSSHAccess.ps1` | Immediately reverts `Enable-TempSSHAccess.ps1` (stops `sshd`, restores its original startup type, closes the firewall rule, removes any deployed SSH key, removes the auto-disable task); safe to run even if no session is active; `maintenance/temp-ssh-access/syncro_wrapper_disable_temp_ssh_access.ps1` is the thin wrapper to paste into SyncroMSP |
 | `maintenance/bitdefender-diag/Debug-BitdefenderPortLeak.ps1` | Diagnostic for TCP ephemeral port exhaustion caused by Bitdefender GravityZone (`EPSecurityService`): `-Mode Install` registers a one-time boot task that monitors the connection build-up from boot locally and packs a ZIP for Bitdefender support, `-Mode Upload` attaches the ZIP to the asset; `maintenance/bitdefender-diag/syncro_wrapper_bitdefender_diag.ps1` is the thin wrapper to paste into SyncroMSP |
+| `security/nemesiis-check/Test-NemesIIS.ps1` | Read-only check for CVE-2026-142748 ("NemesIIS", pre-auth RCE in IIS / ASP.NET on .NET Framework): exposure (IIS + ASP.NET), patch state (December 2026 .NET update, pending reboot), hunting (w3wp child processes, changed webroot files, IIS log patterns); alerts if vulnerable or if hunting finds leads. Paste `syncro_wrapper_nemesiis_check.ps1` into Syncro |
 
 ---
 
@@ -314,6 +315,19 @@ Once the ports are exhausted, the Syncro agent itself can no longer open new con
 3. **`-Mode Upload`** (via Syncro, once the device is reachable again, e.g. after disabling the agent in GravityZone): attaches the newest ZIP to the asset via `Upload-File`.
 
 TLS caveat: if Bitdefender's own encrypted traffic scan is active, the certificate issuer in `03_tls.csv` may be Bitdefender itself — that is not SSL inspection by the firewall. `Rmm-Alert` (category `Bitdefender Diag`) only fires when Install or Upload fails. No mock module: Collect calls no Syncro functions and can be run by hand (`-Mode Collect -MonitorMinutes 5`, elevated).
+
+---
+
+### `security/nemesiis-check/Test-NemesIIS.ps1`
+
+Read-only check for CVE-2026-142748 ("NemesIIS"): pre-authentication RCE in classic ASP.NET on .NET Framework (3.5, 4.6.2-4.8.1) through IIS, fixed by the .NET Framework security updates of 2026-12-08. ASP.NET Core / .NET 5+ are not affected. Not run directly in Syncro: `syncro_wrapper_nemesiis_check.ps1` is the thin wrapper to paste into **Scripting → Scripts**. Optional Script Variable `LookbackDays` (default 30). Run as SYSTEM; can run against all Windows assets, machines without IIS finish as `NOT AFFECTED`.
+
+Checks:
+- Exposure: W3SVC installed/running, ASP.NET features (`Web-Asp-Net`, `Web-Asp-Net45` / `IIS-ASPNET*` on clients), sites, bindings, physical paths and app pool CLR versions from `applicationHost.config` (no WebAdministration module needed).
+- Patch: successful ".NET Framework" updates since 2026-12-08 in the Windows Update history (includes WSUS), December `Get-HotFix` entries, pending reboot, .NET 4.x release and `System.Web.dll` versions for a manual comparison with Microsoft's fixed builds.
+- Hunting within `LookbackDays`: shell/recon processes started by `w3wp.exe` (Security 4688 and Sysmon 1, read by field name so it works on German Windows; reports when neither is logged), script/config/bin files changed in the webroots, IIS log lines with cookieless session markers (`(S(...))` etc.) or path traversal. The log patterns are derived from the published attack chain, not official IoCs.
+
+Verdict and exit code: `NOT AFFECTED` / `PATCHED` → exit 0; `VULNERABLE` (no December .NET update found, or reboot pending) or `REVIEW (...)` (hunting leads) → `Rmm-Alert` category `NemesIIS`, exit 1. Full hit lists are written to `C:\ProgramData\ITFactory\NemesIIS\` and attached to the asset with `Upload-File`. Internet exposure is not visible from the host: check port forwards on the firewall.
 
 ---
 
