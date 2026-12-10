@@ -150,7 +150,12 @@ foreach ($q in @(
     @{ Log = 'System';   Id = 104;  Text = 'event log cleared' }
 )) {
     $ev = @(Get-WinEvent -FilterHashtable @{ LogName = $q.Log; Id = $q.Id; StartTime = $sinceDate } -ErrorAction SilentlyContinue)
-    foreach ($e in $ev) { Add-Finding 'Logging' "$($q.Text) at $($e.TimeCreated.ToString('yyyy-MM-dd HH:mm'))" }
+    foreach ($e in $ev) {
+        # Which log and by whom: both events carry it in UserData.LogFileCleared.
+        $lc = ([xml]$e.ToXml()).Event.UserData.LogFileCleared
+        $chan = if ($lc.Channel) { $lc.Channel } else { $q.Log }
+        Add-Finding 'Logging' "$($q.Text): '$chan' at $($e.TimeCreated.ToString('yyyy-MM-dd HH:mm')) by $($lc.SubjectDomainName)\$($lc.SubjectUserName)"
+    }
 }
 $auditChanges = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4719; StartTime = $sinceDate } -ErrorAction SilentlyContinue)
 if ($auditChanges.Count) { Out-Line "  audit policy changed $($auditChanges.Count)x since window start, last $($auditChanges[0].TimeCreated.ToString('yyyy-MM-dd HH:mm'))" }
@@ -204,8 +209,10 @@ Write-Step "logging health done"
 Out-Line ""
 Out-Line "--- 2. Webshells in IIS webroots"
 if (-not $iisInstalled) { Out-Line "  skipped: no IIS" } else {
-    $shellCode = 'Process\.Start|ProcessStartInfo|Assembly\.Load\s*\(|WScript\.Shell|cmd\.exe\s*/c|eval\s*\(\s*Request|FromBase64String\s*\(\s*Request|ExecuteGlobal|Execute\s*\(?\s*Request'
-    $webPaths = @($sites | ForEach-Object { $_.Paths } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -Unique)
+    $shellCode = 'Process\.Start|ProcessStartInfo|Assembly\.Load\s*\(|WScript\.Shell|cmd\.exe\s*/c|eval\s*\(\s*Request|FromBase64String\s*\(\s*Request|\bExecuteGlobal\b|\bExecute\s*\(\s*Request\b|\bExecute\s+Request\b'
+    # Unique case-insensitively (Exchange has both ...\owa and ...\Owa), and skip paths below another listed path.
+    $webPaths = @($sites | ForEach-Object { $_.Paths } | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Unique)
+    $webPaths = @($webPaths | Where-Object { $p = $_; -not ($webPaths | Where-Object { $p -ne $_ -and $p.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) }) })
     $changed = New-Object System.Collections.Generic.List[object]
     $scanned = 0
     foreach ($p in $webPaths) {
