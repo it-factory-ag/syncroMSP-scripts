@@ -320,7 +320,7 @@ TLS caveat: if Bitdefender's own encrypted traffic scan is active, the certifica
 
 ### `security/nemesiis-check/Test-NemesIIS.ps1`
 
-Read-only check for CVE-2026-142748 ("NemesIIS"): pre-authentication RCE in classic ASP.NET on .NET Framework (3.5, 4.6.2-4.8.1) through IIS, fixed by the .NET Framework security updates of 2026-12-08. ASP.NET Core / .NET 5+ are not affected. Not run directly in Syncro: `syncro_wrapper_nemesiis_check.ps1` is the thin wrapper to paste into **Scripting → Scripts**. Optional Script Variable `LookbackDays` (default 30). Run as SYSTEM; can run against all Windows assets, machines without IIS finish as `NOT AFFECTED`.
+Read-only check for CVE-2026-142748 ("NemesIIS"): pre-authentication RCE in classic ASP.NET on .NET Framework (3.5, 4.6.2-4.8.1) through IIS, fixed by the .NET Framework security updates of 2026-12-08. ASP.NET Core / .NET 5+ are not affected. Not run directly in Syncro: `syncro_wrapper_nemesiis_check.ps1` is the thin wrapper to paste into **Scripting → Scripts**. Optional Script Variables `LookbackDays` (default 30) and `MaxRuntimeMinutes` (default 8, hunting stops there to stay below Syncro's 10 minute timeout; cut-short steps are reported as `INCOMPLETE` leads). Output is written per phase with elapsed time; IIS logs are scanned newest first. Run as SYSTEM; can run against all Windows assets, machines without IIS finish as `NOT AFFECTED`.
 
 Checks:
 - Exposure: W3SVC installed/running, ASP.NET features (`Web-Asp-Net`, `Web-Asp-Net45` / `IIS-ASPNET*` on clients), sites, bindings, physical paths and app pool CLR versions from `applicationHost.config` (no WebAdministration module needed).

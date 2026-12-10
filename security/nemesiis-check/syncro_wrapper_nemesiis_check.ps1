@@ -15,8 +15,10 @@ Test-NemesIIS.ps1 is the source of truth for the logic.
 # No param() block on purpose: Syncro injects Script Variables as plain assignments at the
 # top of the script, which would break param(). Optional Syncro variable with this exact
 # name overrides the default below:
-#   LookbackDays (hunting window for event logs, webroot files and IIS logs)
+#   LookbackDays      (hunting window for event logs, webroot files and IIS logs)
+#   MaxRuntimeMinutes (hunting stops at this total runtime; keep below Syncro's timeout)
 if (-not $LookbackDays) { $LookbackDays = 30 }
+if (-not $MaxRuntimeMinutes) { $MaxRuntimeMinutes = 8 }
 
 Import-Module $env:SyncroModule -WarningAction SilentlyContinue
 
@@ -30,7 +32,7 @@ try {
     $webClient.Headers.Add("Cache-Control", "no-cache, no-store")
     $webClient.Headers.Add("Pragma", "no-cache")
     $webClient.DownloadFile($url, $localCopy)
-    & $localCopy -LookbackDays $LookbackDays
+    & $localCopy -LookbackDays $LookbackDays -MaxRuntimeMinutes $MaxRuntimeMinutes
     exit $LASTEXITCODE
 }
 catch {
