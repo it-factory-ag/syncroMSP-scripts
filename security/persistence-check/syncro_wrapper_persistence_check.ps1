@@ -19,9 +19,12 @@ Test-Persistence.ps1 is the source of truth for the logic.
 #   AllowedTools      (regex of expected remote tools, never a finding)
 #   MaxRuntimeMinutes (slow file checks stop here; keep below Syncro's timeout)
 #   AllowedUnsigned   (regex on full path of known unsigned binaries; empty = script default)
+#   FixLogging        (dropdown yes/no, default no: "yes" enables process auditing, Security
+#                      log 1 GB and IIS file logging before the checks; the only change it makes)
 if (-not $Since) { $Since = "" }
 if (-not $AllowedTools) { $AllowedTools = "Syncro|RepairTech|Kabuto|Splashtop|Bitdefender" }
 if (-not $MaxRuntimeMinutes) { $MaxRuntimeMinutes = 8 }
+if (-not $FixLogging) { $FixLogging = "no" }
 
 Import-Module $env:SyncroModule -WarningAction SilentlyContinue
 
@@ -35,7 +38,7 @@ try {
     $webClient.Headers.Add("Cache-Control", "no-cache, no-store")
     $webClient.Headers.Add("Pragma", "no-cache")
     $webClient.DownloadFile($url, $localCopy)
-    $scriptArgs = @{ Since = $Since; AllowedTools = $AllowedTools; MaxRuntimeMinutes = $MaxRuntimeMinutes }
+    $scriptArgs = @{ Since = $Since; AllowedTools = $AllowedTools; MaxRuntimeMinutes = $MaxRuntimeMinutes; FixLogging = $FixLogging }
     if ($AllowedUnsigned) { $scriptArgs.AllowedUnsigned = $AllowedUnsigned }
     & $localCopy @scriptArgs
     exit $LASTEXITCODE

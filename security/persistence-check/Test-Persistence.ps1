@@ -51,7 +51,11 @@ param(
     # Known unsigned binaries (regex on the full path): never a finding for services/tasks/autostart.
     [string]$AllowedUnsigned = '\\Virtio-Win\\|\\Qemu-ga\\|\\Gladinet Cloud Enterprise\\monitor\\GladinetCloudMonitor\.exe$|\\_?hMailServer\\Bin\\hMailServer\.exe$|\\Npcap\\CheckStatus\.bat$',
     # The slow file checks stop at this total runtime, below Syncro's timeout.
-    [int]$MaxRuntimeMinutes = 8
+    [int]$MaxRuntimeMinutes = 8,
+    # "yes" = repair logging before the checks (the only part of this script that changes
+    # anything): process creation auditing incl. command line (not on domain controllers:
+    # a GPO would overwrite it), Security log at least 1 GB, IIS file logging per site.
+    [string]$FixLogging = "no"
 )
 
 # Script version = git blob hash of this file (same as `git hash-object <file>`), no git needed.
@@ -159,10 +163,43 @@ foreach ($q in @(
 }
 $auditChanges = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4719; StartTime = $sinceDate } -ErrorAction SilentlyContinue)
 if ($auditChanges.Count) { Out-Line "  audit policy changed $($auditChanges.Count)x since window start, last $($auditChanges[0].TimeCreated.ToString('yyyy-MM-dd HH:mm'))" }
+# Process creation audit policy (GUID works on any UI language). /r = CSV, column 6 = setting;
+# the setting text is localized, so "no auditing" is matched in English and German.
+$procGuid = '{0CCE922B-69AE-11D9-BED3-505054503030}'
+function Get-ProcAuditOn {
+    $row = @(auditpol /get /subcategory:$procGuid /r 2>$null | Where-Object { $_ -match [regex]::Escape($procGuid) }) | Select-Object -First 1
+    if (-not $row) { return $null }
+    $setting = ($row -split ',')[5]
+    return ($setting -notmatch 'No Auditing|Keine')
+}
+$isDC = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).DomainRole -ge 4
+$cmdLineOn = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' -ErrorAction SilentlyContinue).ProcessCreationIncludeCmdLine_Enabled -eq 1
+$procAuditOn = Get-ProcAuditOn
+if ($FixLogging -eq 'yes') {
+    if ($isDC) {
+        Out-Line "  FIX skipped: domain controller, set 'Audit Process Creation' + 'Include command line' in the Default Domain Controllers Policy (GPO)"
+    } else {
+        if (-not $procAuditOn) { auditpol /set /subcategory:$procGuid /success:enable | Out-Null; $procAuditOn = Get-ProcAuditOn; Out-Line "  FIX process creation auditing enabled: $procAuditOn" }
+        if (-not $cmdLineOn) {
+            # Create the key only if missing: New-Item -Force on an existing key would wipe its values.
+            $auditKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit'
+            if (-not (Test-Path $auditKey)) { New-Item $auditKey -ErrorAction SilentlyContinue | Out-Null }
+            New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' -Name ProcessCreationIncludeCmdLine_Enabled -Value 1 -PropertyType DWord -Force | Out-Null
+            $cmdLineOn = $true; Out-Line "  FIX command line in 4688 enabled"
+        }
+    }
+    try {
+        $sl = Get-WinEvent -ListLog Security -ErrorAction Stop
+        if ($sl.MaximumSizeInBytes -lt 1GB) { wevtutil sl Security /ms:1073741824 /rt:false | Out-Null; Out-Line "  FIX Security log max size $([math]::Round($sl.MaximumSizeInBytes/1MB)) MB -> 1024 MB, overwrite as needed" }
+    } catch { Out-Line "  FIX Security log size failed: $($_.Exception.Message)" }
+}
+Out-Line "  process creation audit policy: $(if ($null -eq $procAuditOn) { 'unknown' } elseif ($procAuditOn) { 'on' } else { 'OFF' }) | command line: $(if ($cmdLineOn) { 'on' } else { 'off' })$(if ($isDC) { ' | domain controller: set via GPO' })"
+if ($procAuditOn -eq $false) { Add-Finding 'Logging' "process creation auditing is off: no record of what a web server process started (fix: FixLogging=yes$(if ($isDC) { ', on a DC via GPO' }))" }
 try {
     $last4688 = Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4688 } -MaxEvents 1 -ErrorAction Stop
     $age = (Get-Date) - $last4688.TimeCreated
-    if ($age.TotalHours -gt 6) { Add-Finding 'Logging' "process creation auditing (4688) stalled: last event $($last4688.TimeCreated.ToString('yyyy-MM-dd HH:mm'))" }
+    if ($age.TotalHours -gt 6 -and $procAuditOn -ne $false) { Add-Finding 'Logging' "process creation auditing (4688) stalled although the policy is on: last event $($last4688.TimeCreated.ToString('yyyy-MM-dd HH:mm'))" }
+    elseif ($age.TotalHours -gt 6) { Out-Line "  last 4688 event $($last4688.TimeCreated.ToString('yyyy-MM-dd HH:mm')) (policy off since then)" }
     else { Out-Line "  4688 process auditing active (last event $($last4688.TimeCreated.ToString('yyyy-MM-dd HH:mm')))" }
 } catch { Out-Line "  4688 process auditing off (no events)" }
 try {
@@ -186,6 +223,9 @@ if ($iisInstalled -and (Test-Path $appHost)) {
                 Name    = $s.name
                 LogDir  = Join-Path ([Environment]::ExpandEnvironmentVariables($dir)) $(if ($central) { 'W3SVC' } else { "W3SVC$($s.id)" })
                 Enabled = -not ($s.logFile.enabled -eq 'false' -or ($ah.sites.siteDefaults.logFile.enabled -eq 'false' -and -not $s.logFile.enabled))
+                # IIS 8.5+: "ETW" alone writes no files. Format "Custom" needs a custom logging module.
+                Target  = $(if ($s.logFile.logTargetW3C) { $s.logFile.logTargetW3C } elseif ($ah.sites.siteDefaults.logFile.logTargetW3C) { $ah.sites.siteDefaults.logFile.logTargetW3C } else { 'File' })
+                Format  = $(if ($s.logFile.logFormat) { $s.logFile.logFormat } elseif ($ah.sites.siteDefaults.logFile.logFormat) { $ah.sites.siteDefaults.logFile.logFormat } else { 'W3C' })
                 State   = $s.serverAutoStart
                 Paths   = @($s.application | ForEach-Object { $_.virtualDirectory } |
                             ForEach-Object { [Environment]::ExpandEnvironmentVariables([string]$_.physicalPath) } |
@@ -193,13 +233,35 @@ if ($iisInstalled -and (Test-Path $appHost)) {
             }
         })
         $globalModules = @($cfg.configuration.'system.webServer'.globalModules.add)
+        # Without HttpLoggingModule (feature Web-Http-Logging) IIS writes no logs at all, whatever the site config says.
+        $httpLogModule = [bool]($globalModules | Where-Object { $_.name -eq 'HttpLoggingModule' }) -and
+                         [bool]($cfg.configuration.'system.webServer'.modules.add | Where-Object { $_.name -eq 'HttpLoggingModule' })
     } catch { Out-Line "  WARN: applicationHost.config not readable: $($_.Exception.Message)" }
+    $appcmd = Join-Path $env:windir 'System32\inetsrv\appcmd.exe'
+    if ($FixLogging -eq 'yes' -and -not $httpLogModule) {
+        if (Get-Command Install-WindowsFeature -ErrorAction SilentlyContinue) {
+            $r = Install-WindowsFeature Web-Http-Logging -ErrorAction SilentlyContinue
+            Out-Line "  FIX feature Web-Http-Logging installed: $($r.Success)"
+        } else {
+            Enable-WindowsOptionalFeature -Online -FeatureName IIS-HttpLogging -NoRestart -ErrorAction SilentlyContinue | Out-Null
+            Out-Line "  FIX feature IIS-HttpLogging enabled"
+        }
+        $httpLogModule = $true
+    }
+    if (-not $httpLogModule) { Add-Finding 'Logging' "IIS HttpLoggingModule not installed/enabled: IIS writes no logs at all (fix: FixLogging=yes or feature Web-Http-Logging)" }
     if ($central) { Out-Line "  IIS central logging ($($ah.log.centralLogFileMode)): per-site check skipped, check $($ah.log.centralW3CLogFile.directory) by hand" }
     foreach ($s in @($sites | Where-Object { -not $central -and $_.State -ne 'false' })) {
-        if (-not $s.Enabled) { Add-Finding 'Logging' "IIS logging disabled for site '$($s.Name)'"; continue }
+        if ($FixLogging -eq 'yes' -and (-not $s.Enabled -or $s.Target -notmatch 'File') -and (Test-Path $appcmd)) {
+            & $appcmd set config -section:system.applicationHost/sites "/[name='$($s.Name)'].logFile.enabled:true" /commit:apphost | Out-Null
+            if ($s.Target -notmatch 'File') { & $appcmd set config -section:system.applicationHost/sites "/[name='$($s.Name)'].logFile.logTargetW3C:File,ETW" /commit:apphost | Out-Null }
+            Out-Line "  FIX IIS site '$($s.Name)': file logging enabled (was enabled=$($s.Enabled), target=$($s.Target))"
+            $s.Enabled = $true; $s.Target = 'File,ETW'
+        }
+        if (-not $s.Enabled) { Add-Finding 'Logging' "IIS logging disabled for site '$($s.Name)' (fix: FixLogging=yes)"; continue }
+        if ($s.Target -notmatch 'File') { Add-Finding 'Logging' "IIS site '$($s.Name)': logTargetW3C=$($s.Target), no log files written (fix: FixLogging=yes)"; continue }
         $last = Get-ChildItem $s.LogDir -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if (-not $last) { Add-Finding 'Logging' "IIS site '$($s.Name)': no log files in $($s.LogDir)" }
-        elseif (((Get-Date) - $last.LastWriteTime).TotalDays -gt 7) { Add-Finding 'Logging' "IIS site '$($s.Name)': logging stopped (or no traffic), last file $($last.Name) from $($last.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))" }
+        elseif (((Get-Date) - $last.LastWriteTime).TotalDays -gt 7) { Add-Finding 'Logging' "IIS site '$($s.Name)': logging stopped (or no traffic), last file $($last.Name) from $($last.LastWriteTime.ToString('yyyy-MM-dd HH:mm')) | config: enabled=$($s.Enabled) target=$($s.Target) format=$($s.Format) dir=$($s.LogDir) module=$httpLogModule" }
         else { Out-Line "  IIS site '$($s.Name)': logging ok ($($last.Name))" }
     }
 }
