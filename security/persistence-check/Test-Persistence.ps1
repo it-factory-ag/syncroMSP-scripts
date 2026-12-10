@@ -48,6 +48,8 @@ param(
     [string]$Since = "",
     # Remote tools that are expected (regex on the product name), never a finding.
     [string]$AllowedTools = "Syncro|RepairTech|Kabuto|Splashtop|Bitdefender",
+    # Known unsigned binaries (regex on the full path): never a finding for services/tasks/autostart.
+    [string]$AllowedUnsigned = '\\Virtio-Win\\|\\Qemu-ga\\|\\Gladinet Cloud Enterprise\\monitor\\GladinetCloudMonitor\.exe$|\\hMailServer\\Bin\\hMailServer\.exe$|\\Npcap\\CheckStatus\.bat$',
     # The slow file checks stop at this total runtime, below Syncro's timeout.
     [int]$MaxRuntimeMinutes = 8
 )
@@ -84,7 +86,7 @@ function Get-RemainingSec { [math]::Max(0, [int]($budgetSec - $sw.Elapsed.TotalS
 $stagingPattern = '\\(Users\\Public|ProgramData|Windows\\Temp|PerfLogs|AppData|Temp)\\|^[A-Za-z]:\\[^\\]+\.(exe|dll|ps1|bat|vbs)$'
 # Interpreters / LOLBins and arguments that hint at downloaded or obfuscated code.
 $interpreterPattern = '\\(powershell|pwsh|cmd|mshta|wscript|cscript|rundll32|regsvr32|certutil|bitsadmin|msiexec)\.exe'
-$suspiciousArgs = '-e(nc|ncodedcommand)?\s|FromBase64|IEX|Invoke-Expression|DownloadString|DownloadFile|Net\.WebClient|https?://|-w(indowstyle)?\s+h|javascript:|vbscript:|\\\\[0-9]{1,3}\.'
+$suspiciousArgs = '-e(nc|ncodedcommand)?\s|FromBase64|\bIEX\b|Invoke-Expression|DownloadString|DownloadFile|Net\.WebClient|https?://|-w(indowstyle)?\s+h|javascript:|vbscript:|\\\\[0-9]{1,3}\.'
 
 # Executable path from a command line: quoted, or unquoted up to the first .exe/.dll/...
 function Get-ExePath([string]$cmd) {
@@ -123,6 +125,11 @@ function Test-Launch([string]$area, [string]$name, [string]$cmd) {
     $state = Get-SignState $exe
     if ($exe -match $interpreterPattern -and $cmd -match $suspiciousArgs) {
         Add-Finding $area "$name -> interpreter with suspicious arguments: $cmd"
+    } elseif ($state -eq 'UNSIGNED' -and $exe -match $AllowedUnsigned) {
+        Add-Info "$area $name [unsigned, allowed] $cmd"
+    } elseif ($state -eq 'UNSIGNED' -and $exe -match '\.(bat|cmd)$' -and $exe -notmatch $stagingPattern) {
+        # Batch files cannot carry a signature: only suspicious in staging folders.
+        Add-Info "$area $name [batch, not signable] $cmd"
     } elseif ($state -eq 'UNSIGNED') {
         Add-Finding $area "$name -> unsigned binary$(if ($exe -match $stagingPattern) { ' in staging folder' }): $cmd"
     } elseif ($state -eq 'MISSING' -and $exe -match $stagingPattern) {
@@ -216,9 +223,11 @@ if (-not $iisInstalled) { Out-Line "  skipped: no IIS" } else {
         }
     }
     # Bulk updates write many files within the same minute; a webshell is usually alone.
-    foreach ($g in ($changed | Group-Object { $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm') })) {
+    # Group by the newer of write and creation time: an installer copy keeps the old write
+    # time but sets a new creation time on every file.
+    foreach ($g in ($changed | Group-Object { $(if ($_.CreationTime -gt $_.LastWriteTime) { $_.CreationTime } else { $_.LastWriteTime }).ToString('yyyy-MM-dd HH:mm') })) {
         if ($g.Count -le 2) {
-            foreach ($f in $g.Group) { Add-Finding 'Webshell' "lone changed file $($f.FullName) ($($f.Length) bytes, written $($g.Name), created $($f.CreationTime.ToString('yyyy-MM-dd HH:mm')))" }
+            foreach ($f in $g.Group) { Add-Finding 'Webshell' "lone changed file $($f.FullName) ($($f.Length) bytes, written $($f.LastWriteTime.ToString('yyyy-MM-dd HH:mm')), created $($f.CreationTime.ToString('yyyy-MM-dd HH:mm')))" }
         } else {
             Add-Info "Webshell bulk change $($g.Name): $($g.Count) files (update?)"
         }
@@ -388,6 +397,7 @@ $private = '^(127\.|0\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1
 $procs = @{}; Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procs[$_.Id] = $_ }
 $conns = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { $_.RemoteAddress -notmatch $private })
 foreach ($g in ($conns | Group-Object OwningProcess)) {
+    if ([int]$g.Name -eq $PID) { continue }   # this script itself (wrapper download from GitHub)
     $pr = $procs[[int]$g.Name]
     $path = if ($pr) { $pr.Path } else { $null }
     $name = if ($pr) { $pr.ProcessName } else { "pid $($g.Name)" }

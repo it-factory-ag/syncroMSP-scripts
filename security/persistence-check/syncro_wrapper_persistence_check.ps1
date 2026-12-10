@@ -18,6 +18,7 @@ Test-Persistence.ps1 is the source of truth for the logic.
 #   Since             (yyyy-MM-dd, start of the window; empty = 90 days back)
 #   AllowedTools      (regex of expected remote tools, never a finding)
 #   MaxRuntimeMinutes (slow file checks stop here; keep below Syncro's timeout)
+#   AllowedUnsigned   (regex on full path of known unsigned binaries; empty = script default)
 if (-not $Since) { $Since = "" }
 if (-not $AllowedTools) { $AllowedTools = "Syncro|RepairTech|Kabuto|Splashtop|Bitdefender" }
 if (-not $MaxRuntimeMinutes) { $MaxRuntimeMinutes = 8 }
@@ -34,7 +35,9 @@ try {
     $webClient.Headers.Add("Cache-Control", "no-cache, no-store")
     $webClient.Headers.Add("Pragma", "no-cache")
     $webClient.DownloadFile($url, $localCopy)
-    & $localCopy -Since $Since -AllowedTools $AllowedTools -MaxRuntimeMinutes $MaxRuntimeMinutes
+    $scriptArgs = @{ Since = $Since; AllowedTools = $AllowedTools; MaxRuntimeMinutes = $MaxRuntimeMinutes }
+    if ($AllowedUnsigned) { $scriptArgs.AllowedUnsigned = $AllowedUnsigned }
+    & $localCopy @scriptArgs
     exit $LASTEXITCODE
 }
 catch {
