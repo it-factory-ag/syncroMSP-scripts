@@ -9,19 +9,21 @@ the folder structure. Existing files with the same name are overwritten;
 files that exist only locally are left alone. Works only for shares without
 password (no login, no cookies).
 
-Exit 0 if all files were downloaded; Rmm-Alert (category "Copy to _admin")
-and exit 1 if the share can't be listed or a download fails.
+Default ShareUrl: the Hux migration share. Exit 0 if all files were
+downloaded; exit 1 with an ERROR line if the share can't be listed or a
+download fails (no Rmm-Alert: a failed run is visible in Syncro's script
+result, which is enough here).
 
 No local-test mock on purpose: the only side effect is writing files into
-C:\_admin, which is obvious and trivial to undo by hand. Without the Syncro
-module (e.g. run by hand) it just skips Rmm-Alert.
+C:\_admin, which is obvious and trivial to undo by hand. Needs no Syncro
+module, so it also runs by hand in a SYSTEM or admin PowerShell.
 
 Called via syncro_wrapper_copy_to_admin.ps1; this file is never pasted into
 Syncro, so it may use a param() block.
 #>
 
 param(
-    [string]$ShareUrl = "",
+    [string]$ShareUrl = "https://cloud-storage.itfactory.ch/d/3370c7a0d3894baf90d0/",
     [string]$TargetSubfolder = ""
 )
 
@@ -40,20 +42,13 @@ $scriptVersion = & {
 }
 Write-Host "Version: $scriptVersion"
 
-if ($env:SyncroModule) { Import-Module $env:SyncroModule }
-
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is very slow with the progress bar in PS 5.1
 
-function Send-Alert([string]$Body) {
-    Write-Host "ERROR: $Body"
-    if (Get-Command Rmm-Alert -ErrorAction SilentlyContinue) {
-        Rmm-Alert -Category "Copy to _admin" -Body $Body
-    }
-}
+function Send-Error([string]$Body) { Write-Host "ERROR: $Body" }
 
 if ($ShareUrl.Trim() -notmatch '^(https?://[^/]+)/d/([0-9a-fA-F]+)') {
-    Send-Alert "ShareUrl '$ShareUrl' is not a Seafile folder share link (https://<server>/d/<token>/)."
+    Send-Error "ShareUrl '$ShareUrl' is not a Seafile folder share link (https://<server>/d/<token>/)."
     exit 1
 }
 $baseUrl = $Matches[1]
@@ -77,11 +72,11 @@ function Get-ShareFiles([string]$Dir) {
 try {
     $files = @(Get-ShareFiles "/")
 } catch {
-    Send-Alert "Could not list share $baseUrl/d/$token/ (deleted, expired or password-protected?): $($_.Exception.Message)"
+    Send-Error "Could not list share $baseUrl/d/$token/ (deleted, expired or password-protected?): $($_.Exception.Message)"
     exit 1
 }
 if ($files.Count -eq 0) {
-    Send-Alert "Share $baseUrl/d/$token/ is empty, nothing to download."
+    Send-Error "Share $baseUrl/d/$token/ is empty, nothing to download."
     exit 1
 }
 
@@ -102,7 +97,7 @@ foreach ($path in $files) {
 }
 
 if ($failed.Count -gt 0) {
-    Send-Alert ("Failed to download to ${target}: " + ($failed -join "; "))
+    Send-Error ("Failed to download to ${target}: " + ($failed -join "; "))
     exit 1
 }
 
