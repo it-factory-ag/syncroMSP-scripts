@@ -48,7 +48,9 @@ No local mock/test files: the script only reads, so the first real run is the te
 
 param(
     # Hours between the patch release and the install from which the ROTATE hint is shown.
-    [int]$RotateAfterHours = 24
+    [int]$RotateAfterHours = 24,
+    # The Windows Update history query is abandoned after this time (agent busy).
+    [int]$WuTimeoutSeconds = 240
 )
 
 # Script version = git blob hash of this file (same as `git hash-object <file>`), no git needed.
@@ -67,6 +69,10 @@ $scriptVersion = & {
 
 Import-Module $env:SyncroModule -WarningAction SilentlyContinue
 Write-Host "Version: $scriptVersion"
+
+# Progress lines with elapsed time, so a timeout in Syncro still shows how far it got.
+$sw = [Diagnostics.Stopwatch]::StartNew()
+function Write-Step([string]$text) { Write-Host ("[{0:mm\:ss}] {1}" -f $sw.Elapsed, $text) }
 
 $PatchDate = [datetime]"2026-12-08"
 $httpParams = 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
@@ -153,11 +159,11 @@ $httpSysServices = @(foreach ($name in $knownServices.Keys) {
 $ssrsLegacy = @(Get-Service -Name 'ReportServer*' -ErrorAction SilentlyContinue | ForEach-Object { "SSRS ($($_.Name), $($_.Status))" })
 $httpSysServices += $ssrsLegacy
 
-$winrmHttps = @()
-try {
-    $winrmHttps = @(Get-ChildItem WSMan:\localhost\Listener -ErrorAction Stop |
-        Where-Object { ($_.Keys -join ' ') -match 'Transport=HTTPS' } | ForEach-Object { $_.Keys -join ' ' })
-} catch { }
+# WinRM HTTPS listeners from the registry. The WSMan:\ drive is not used: with the WinRM
+# service stopped it asks whether to start it, which hangs a non-interactive Syncro run.
+$winrmHttps = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WSMAN\Listener' -ErrorAction SilentlyContinue |
+    Where-Object { $_.PSChildName -match 'HTTPS' } | ForEach-Object PSChildName)
+Write-Step "bindings and services read"
 
 $aspNetIis = $false
 if (Get-Service -Name W3SVC -ErrorAction SilentlyContinue) {
@@ -172,21 +178,32 @@ if (Get-Service -Name W3SVC -ErrorAction SilentlyContinue) {
 # ---------------------------------------------------------------- 3. Patch state
 $monthly = @()
 $wuError = $null
-try {
+# The Windows Update agent can block for minutes while it is busy (installing, scanning),
+# so the history query runs as a job with a timeout. History is newest first: the last
+# 300 entries cover December on every machine.
+$wuJob = Start-Job -ScriptBlock {
+    param($since)
     $searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
-    $count = $searcher.GetTotalHistoryCount()
+    $count = [math]::Min($searcher.GetTotalHistoryCount(), 300)
     if ($count -gt 0) {
         # Monthly OS updates are titled "YYYY-MM ..." in every language; .NET and servicing
         # stack updates use the same prefix and are excluded.
-        $monthly = @($searcher.QueryHistory(0, $count) |
+        $searcher.QueryHistory(0, $count) |
             Where-Object { $_.Title -match '^\d{4}-\d{2} ' -and $_.Title -notmatch '\.NET|Servicing Stack|Wartungsstapel' -and
-                           $_.Date -ge $PatchDate -and $_.ResultCode -in 2, 3 } |
-            ForEach-Object { [pscustomobject]@{ Date = $_.Date.ToLocalTime(); Title = $_.Title } } |
-            Sort-Object Date)
+                           $_.Date -ge $since -and $_.ResultCode -in 2, 3 } |
+            ForEach-Object { [pscustomobject]@{ Date = $_.Date.ToLocalTime(); Title = $_.Title } }
     }
-} catch {
-    $wuError = $_.Exception.Message
+} -ArgumentList $PatchDate
+if (Wait-Job $wuJob -Timeout $WuTimeoutSeconds) {
+    try {
+        $monthly = @(Receive-Job $wuJob -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ Date = [datetime]$_.Date; Title = [string]$_.Title } } | Sort-Object Date)
+    } catch { $wuError = $_.Exception.Message }
+} else {
+    $wuError = "no answer from the Windows Update agent within $WuTimeoutSeconds s"
 }
+Remove-Job $wuJob -Force -ErrorAction SilentlyContinue
+Write-Step "Windows Update history read"
+
 $rebootPending = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
                  (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
 $lastBoot = $os.LastBootUpTime
