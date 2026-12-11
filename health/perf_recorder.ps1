@@ -3,11 +3,13 @@
 # Optional Syncro variables:
 #   Action          Start | Status | Report | Stop   (default Status)
 #   IntervalSeconds sample interval for Start (default 1)
-#   MaxSizeMB       size of the circular log for Start (default 4096)
+#   MaxSizeMB       size of the circular log for Start (default 4000, max 4000: logman start
+#                   fails with "log file could not be created" at 4096, seen on Server 2019)
 #   From, To        time window for Report, "yyyy-MM-dd HH:mm" (default: last 20 minutes; a 20 min window takes a few minutes to analyse)
 if (-not $Action)          { $Action = "Status" }
 if (-not $IntervalSeconds) { $IntervalSeconds = 1 }
-if (-not $MaxSizeMB)       { $MaxSizeMB = 4096 }
+if (-not $MaxSizeMB)       { $MaxSizeMB = 4000 }
+if ([int]$MaxSizeMB -gt 4000) { $MaxSizeMB = 4000 }
 if (-not $From)            { $From = "" }
 if (-not $To)              { $To = "" }
 
