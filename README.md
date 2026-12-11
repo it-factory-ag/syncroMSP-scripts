@@ -6,7 +6,7 @@ PowerShell scripts deployed as SyncroMSP RMM scripts. All scripts use `Import-Mo
 
 ## Folder structure
 
-New scripts go into a topic folder: `identity/` (Entra ID, Windows Hello, sign-in), `m365/` (Office, Teams, Outlook), `network/` (VPN, network, connectivity), `reboot/` (reboot dialogs and scheduling), plus the existing `drivers/`, `hardware/`, `health/`, `secure-boot/`. A script with a wrapper or helper files gets its own subfolder inside the topic folder.
+New scripts go into a topic folder: `identity/` (Entra ID, Windows Hello, sign-in), `m365/` (Office, Teams, Outlook), `network/` (VPN, network, connectivity), `reboot/` (reboot dialogs and scheduling), `files/` (deploying files onto endpoints), plus the existing `drivers/`, `hardware/`, `health/`, `secure-boot/`. A script with a wrapper or helper files gets its own subfolder inside the topic folder.
 
 `maintenance/` is frozen: no new scripts. Existing scripts stay there because SyncroMSP wrappers download several of them by their `raw.githubusercontent.com` path, so moving them would break those wrappers.
 
@@ -21,6 +21,7 @@ New scripts go into a topic folder: `identity/` (Entra ID, Windows Hello, sign-i
 | `health/explorer-jumplist-reset/Reset-ExplorerJumpList.ps1` | Resets the Explorer jump list (`5f7b5f1e01b83767.automaticDestinations-ms`) of every user whose list exceeds a size threshold; an oversized list made Quick access take 4-7 s on HBL-SRV02. Restarts Explorer only in affected sessions, logs sizes per user for the trend. Paste `syncro_wrapper_explorer_jumplist_reset.ps1` into Syncro |
 | `health/set_explorer_quick_access.ps1` | Lets Explorer open "This PC" and hides recent files / frequent folders in Quick access for every user profile (incl. Default profile), so Explorer and Open/Save dialogs don't wait for file server entries; optional Syncro variable `Action` (`Apply`/`Remove`) |
 | `health/perf_recorder.ps1` | Records Windows performance counters every second into a circular log (logman, no install) to catch short freezes that 1-5 min monitoring averages away; `Report` shows peak seconds with top processes and event log warnings for a time window. Syncro variable `Action` (`Start`/`Status`/`Report`/`Stop`). Paste `health/syncro_wrapper_perf_recorder.ps1` into Syncro |
+| `files/copy-to-admin/Copy-ToAdminFolder.ps1` | Downloads the content of a public Seafile folder share (recursively, keeps the folder structure) into `C:\_admin` or a subfolder; Syncro variables `ShareUrl` (required), `TargetSubfolder`; paste `syncro_wrapper_copy_to_admin.ps1` into Syncro |
 | `secure-boot/patch_secure_boot.ps1` | Triggers Windows Secure Boot cert update via registry + scheduled task |
 | `secure-boot/deactivate_sure_start.ps1` | Disables HP Sure Start via BCU (HP-only) |
 | `hardware/get_bios_info.ps1` | Diagnostic: prints detailed system, BIOS, Secure Boot, TPM, and event log info |
@@ -50,6 +51,16 @@ New scripts go into a topic folder: `identity/` (Entra ID, Windows Hello, sign-i
 ---
 
 ## Scripts
+
+### `files/copy-to-admin/Copy-ToAdminFolder.ps1`
+
+Downloads the content of a public Seafile folder share (`https://<server>/d/<token>/`) into `C:\_admin`. Paste `syncro_wrapper_copy_to_admin.ps1` into Syncro; it downloads and runs the current script from this repo.
+
+How: lists the share recursively via the public share-link API (`/api/v2.1/share-links/<token>/dirents/?path=<dir>`) and downloads every file (`/d/<token>/files/?p=<path>&dl=1`), keeping the folder structure. No login needed; password-protected shares are not supported.
+
+Syncro variables: `ShareUrl` (required, the folder share link), `TargetSubfolder` (optional, e.g. `Hux` -> `C:\_admin\Hux`).
+
+Existing files with the same name are overwritten, files that exist only locally are left alone. Exit 0 if all files were downloaded; `Rmm-Alert` (category `Copy to _admin`) and exit 1 if the share can't be listed, is empty or a download fails. Run as SYSTEM. No asset fields.
 
 ### `secure-boot/patch_secure_boot.ps1`
 
