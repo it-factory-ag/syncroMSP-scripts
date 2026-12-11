@@ -47,6 +47,9 @@ $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest is very slow with
 
 function Send-Error([string]$Body) { Write-Host "ERROR: $Body" }
 
+# An empty ShareUrl (e.g. passed by an older wrapper or an empty Syncro variable) means the default.
+if (-not $ShareUrl.Trim()) { $ShareUrl = "https://cloud-storage.itfactory.ch/d/3370c7a0d3894baf90d0/" }
+
 if ($ShareUrl.Trim() -notmatch '^(https?://[^/]+)/d/([0-9a-fA-F]+)') {
     Send-Error "ShareUrl '$ShareUrl' is not a Seafile folder share link (https://<server>/d/<token>/)."
     exit 1
