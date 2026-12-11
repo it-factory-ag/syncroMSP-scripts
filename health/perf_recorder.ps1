@@ -108,7 +108,8 @@ function Show-Status {
     } else {
         Write-Host "  Collector not configured."
     }
-    $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+    # TaskPath "\": logman registers its own task under \Microsoft\Windows\PLA\ with the same name.
+    $task = Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue
     Write-Host "  Startup task: $(if ($task) { $task.State } else { 'missing' })"
     foreach ($f in Get-Blg) {
         Write-Host ("  {0}  {1:N0} MB  last write {2:yyyy-MM-dd HH:mm:ss}" -f $f.Name, ($f.Length / 1MB), $f.LastWriteTime)
@@ -130,10 +131,15 @@ switch ($Action) {
     # Check every translated path once; a missing object would make logman log nothing for it.
     $all = @($localSystem.Values) + @($localProcess.Values)
     $ok = @()
+    # Checked against the counter set definition, not by sampling: sampling \Process(*) on a
+    # terminal server throws as soon as one process exits during the read (seen on HBL-SRV02).
     foreach ($p in $all) {
-        $probe = $p -replace '\(\*\)', '(*)'
-        try { Get-Counter -Counter $probe -MaxSamples 1 -ErrorAction Stop | Out-Null; $ok += $p }
-        catch { Write-Host "WARNING: counter not available, skipped: $p" }
+        $object = ($p -split '\\')[1] -replace '\(.*$', ''
+        $set = Get-Counter -ListSet $object -ErrorAction SilentlyContinue | Select-Object -First 1
+        # Instances normalised on both sides: (_Total), (*) -> (*).
+        $norm  = $p -replace '\([^)]*\)', '(*)'
+        $known = @($set.Paths) | Where-Object { $_ -and ($_ -replace '\([^)]*\)', '(*)') -eq $norm }
+        if ($known) { $ok += $p } else { Write-Host "WARNING: counter not available, skipped: $p" }
     }
     if (-not $ok.Count) { Write-Host "ERROR: no counter available"; exit 1 }
 
