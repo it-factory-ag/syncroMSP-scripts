@@ -110,7 +110,7 @@ foreach ($store in 'SslBindingInfo', 'SslSniBindingInfo', 'SslCcsBindingInfo') {
         $appId = Get-AppIdText $props.AppId
         $local = $endpoint -match '^(127\.\d+\.\d+\.\d+|\[::1\]|localhost):\d+$'
         $bindings.Add([pscustomobject]@{
-            Type     = ($store -replace 'BindingInfo$', '' -replace '^Ssl', '')
+            Type     = @{ SslBindingInfo = 'IP'; SslSniBindingInfo = 'SNI'; SslCcsBindingInfo = 'CCS' }[$store]
             Endpoint = $endpoint
             App      = $(if ($appId -eq $iisAppId) { 'IIS' } elseif ($appId) { "AppId $appId" } else { 'unknown app' })
             Local    = $local
