@@ -20,6 +20,7 @@ New scripts go into a topic folder: `identity/` (Entra ID, Windows Hello, sign-i
 | `health/explorer-restart/Restart-ExplorerSessions.ps1` | Restarts `explorer.exe` in every user session of a terminal server without logging anyone off (resets shell extensions); alerts only if a session is left without Explorer. Paste `syncro_wrapper_explorer_restart.ps1` into Syncro |
 | `health/explorer-jumplist-reset/Reset-ExplorerJumpList.ps1` | Resets the Explorer jump list (`5f7b5f1e01b83767.automaticDestinations-ms`) of every user whose list exceeds a size threshold; an oversized list made Quick access take 4-7 s on HBL-SRV02. Restarts Explorer only in affected sessions, logs sizes per user for the trend. Paste `syncro_wrapper_explorer_jumplist_reset.ps1` into Syncro |
 | `health/set_explorer_quick_access.ps1` | Lets Explorer open "This PC" and hides recent files / frequent folders in Quick access for every user profile (incl. Default profile), so Explorer and Open/Save dialogs don't wait for file server entries; optional Syncro variable `Action` (`Apply`/`Remove`) |
+| `health/perf_recorder.ps1` | Records Windows performance counters every second into a circular log (logman, no install) to catch short freezes that 1-5 min monitoring averages away; `Report` shows peak seconds with top processes and event log warnings for a time window. Syncro variable `Action` (`Start`/`Status`/`Report`/`Stop`) |
 | `secure-boot/patch_secure_boot.ps1` | Triggers Windows Secure Boot cert update via registry + scheduled task |
 | `secure-boot/deactivate_sure_start.ps1` | Disables HP Sure Start via BCU (HP-only) |
 | `hardware/get_bios_info.ps1` | Diagnostic: prints detailed system, BIOS, Secure Boot, TPM, and event log info |
@@ -106,6 +107,15 @@ Quick access lists the 20 most recent files and frequent folders, mostly on file
 - `Action` = `Remove`: removes the three values, Windows default applies again
 
 Written for every user profile on the device (logged-on users directly in `HKEY_USERS`, others by mounting `NTUSER.DAT`) and the Default profile, so new users get it too. With a domain, the same values can also be set via GPO (User Configuration › Preferences › Registry). New Explorer windows pick it up; an already open Explorer may only show it after an Explorer restart or the next logon. Runs as SYSTEM, paste directly into SyncroMSP (no wrapper), also runs from a SYSTEM remote shell. Raises `Rmm-Alert` (category "Explorer Quick Access") only if a profile fails.
+
+### `health/perf_recorder.ps1`
+
+For "the server freezes for a few seconds now and then": Zabbix and the Proxmox graphs average over 1-5 minutes and flatten such peaks. Paste directly into Syncro, run as SYSTEM. Script Variables:
+
+- `Action`: `Start` creates the data collector `ITF_PerfRecorder` (CPU per process, processor queue, disk latency/queue, memory, paging, network) every `IntervalSeconds` (default 1) into `C:\ProgramData\ITFactory\PerfRecorder\perf*.blg`, circular with `MaxSizeMB` (default 4096, needs 3x free), plus a startup task so it survives reboots. `Status` shows state, log size and free space. `Report` analyses `From`..`To` (`yyyy-MM-dd HH:mm`, max 120 min, default the last 20 min): maxima per minute, seconds above thresholds merged into intervals with the top processes by CPU and I/O, and System/Application warnings and errors (e.g. 1002 Application Hang). `Stop` removes collector and task, keeps the logs.
+- Counter names are translated via Perflib to the OS language, logman does not accept English names on a German Windows.
+- Ask users for the exact time (to the minute) of a freeze and whether everybody or only they were affected; without that the log is hard to use. Freezes without peaks in the report point outside the VM (hypervisor, network, file server).
+- The `.blg` also opens in Performance Monitor on any PC.
 
 ### `health/explorer-jumplist-reset/Reset-ExplorerJumpList.ps1`
 
