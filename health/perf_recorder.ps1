@@ -236,6 +236,20 @@ switch ($Action) {
         [pscustomobject]$r
     }
 
+    # Gaps between samples: the whole VM (or the collector) did not run. A paused/stalled VM
+    # (hypervisor, backup snapshot) looks exactly like a freeze to users and leaves no peak.
+    Write-Host ""
+    Write-Host "--- Gaps in sampling (> $(3 * [int]$IntervalSeconds) s without a sample) ---"
+    $gaps = 0
+    for ($i = 1; $i -lt @($rows).Count; $i++) {
+        $d = ($rows[$i].Time - $rows[$i - 1].Time).TotalSeconds
+        if ($d -gt 3 * [int]$IntervalSeconds) {
+            Write-Host ("{0:HH:mm:ss} -> {1:HH:mm:ss}: {2:N0} s without sample" -f $rows[$i - 1].Time, $rows[$i].Time, $d)
+            $gaps++
+        }
+    }
+    if (-not $gaps) { Write-Host "None." }
+
     # Overview per minute (max values).
     Write-Host ""
     Write-Host "--- Per minute (max) ---"
