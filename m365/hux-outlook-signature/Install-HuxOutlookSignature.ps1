@@ -5,10 +5,16 @@ How:
   1. Refuses to run as SYSTEM: the signature lives in the user's %APPDATA% and HKCU.
   2. Downloads the folder /Hux-Signatur-Client/ of the public Seafile share
      (ShareUrl) into a fresh folder under %TEMP%.
-  3. If Outlook is open and CloseOutlook = Yes: closes it gracefully
-     (CloseMainWindow, waits up to 60 s). Never kills it: if it does not close
-     (e.g. an unsaved draft dialog), the run stops with exit 1 and nothing is
-     changed. With CloseOutlook = No and Outlook open, it also stops.
+  3. CloseOutlook = No (default): Outlook is left alone. If it is open, the
+     files and registry values are written anyway and take effect at the next
+     Outlook start (roaming off and "Send Pictures With Document" are read at
+     start only). Caveat: until that restart, roaming is still on in the
+     running Outlook, which may upload the new signature to the mailbox (OWA).
+     Name and mail are taken from the Office identity and passed to the
+     installer, so it does not query the running Outlook via COM.
+     CloseOutlook = Yes: closes Outlook gracefully (CloseMainWindow, waits up
+     to 60 s), installs, starts it again. Never kills it: if it does not close
+     (e.g. an unsaved draft dialog), the run stops with exit 1, nothing changed.
   4. Standort: with Standort = Auto (default) it is derived from the user: the
      first name (mail local part before the dot, e.g. markus.x@hux.ch -> markus)
      is looked up in WinterthurUsers (default: markus, claudia) -> Winterthur,
@@ -18,7 +24,7 @@ How:
      mail come from the Office account / UPN, the signature is named after the
      initials (franziska.hux@hux.ch -> FH), roaming signatures are switched off
      and "Send Pictures With Document" is set to 1 (images embedded, not linked).
-  5. Starts Outlook again if it was open before, removes the temp folder.
+  5. Starts Outlook again if this script closed it, removes the temp folder.
 
 The signature package itself is maintained in ifa-helper-scripts
 (email_signature/hux/) and uploaded to the Seafile share; this script only
@@ -34,7 +40,7 @@ into Syncro, so it may use a param() block.
 param(
     [string]$Standort = "Auto",
     [string]$WinterthurUsers = "markus,claudia",
-    [string]$CloseOutlook = "Yes",
+    [string]$CloseOutlook = "No",
     [string]$Schrift = "No",
     [string]$ShareUrl = "https://cloud-storage.itfactory.ch/d/3370c7a0d3894baf90d0/",
     [string]$ShareFolder = "/Hux-Signatur-Client/"
@@ -73,14 +79,22 @@ if (-not $Standort) { $Standort = "Auto" }
 if ($Standort -notin @("Auto", "Winterthur", "Andelfingen")) {
     Stop-WithError "Standort must be Auto, Winterthur or Andelfingen (got '$Standort')."
 }
+# Name and mail of the user from the signed-in Office account (@hux.ch).
+$identityName = $null
+$identityMail = $null
+try {
+    $identity = Get-ChildItem "HKCU:\Software\Microsoft\Office\16.0\Common\Identity\Identities" -ErrorAction Stop |
+        Get-ItemProperty | Where-Object { $_.EmailAddress -match '@hux\.ch$' } | Select-Object -First 1
+    if ($identity) {
+        $identityMail = ([string]$identity.EmailAddress).Trim().ToLower()
+        if ($identity.FriendlyName -and $identity.FriendlyName -notmatch '@') { $identityName = [string]$identity.FriendlyName }
+    }
+} catch { }
+Write-Host "Office account: $(if ($identityMail) { "$identityName <$identityMail>" } else { 'none found' })"
+
 if ($Standort -eq "Auto") {
     # Mail of the user: Office identity (@hux.ch) first, then the Windows/Entra UPN.
-    $userMail = $null
-    try {
-        $userMail = Get-ChildItem "HKCU:\Software\Microsoft\Office\16.0\Common\Identity\Identities" -ErrorAction Stop |
-            Get-ItemProperty | Where-Object { $_.EmailAddress -match '@hux\.ch$' } |
-            Select-Object -First 1 -ExpandProperty EmailAddress
-    } catch { }
+    $userMail = $identityMail
     if (-not $userMail) {
         $upn = whoami /upn 2>$null | Select-Object -First 1
         if ($upn -match '^[^@\s]+@[^@\s]+$') { $userMail = $upn }
@@ -140,12 +154,10 @@ if (-not (Test-Path $installer)) {
 # --- Close Outlook (gracefully) --------------------------------------------------
 $outlookWasOpen = $false
 $outlook = @(Get-Process -Name OUTLOOK -ErrorAction SilentlyContinue)
-if ($outlook) {
+if ($outlook -and $CloseOutlook -ne "Yes") {
+    Write-Host "Outlook is open and stays open (CloseOutlook = No): the changes take effect at the next Outlook start."
+} elseif ($outlook) {
     $outlookWasOpen = $true
-    if ($CloseOutlook -ne "Yes") {
-        Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
-        Stop-WithError "Outlook is open and CloseOutlook = No. Nothing changed; run again when Outlook is closed or with CloseOutlook = Yes."
-    }
     Write-Host "Closing Outlook..."
     $outlook | ForEach-Object { [void]$_.CloseMainWindow() }
     $outlook | Wait-Process -Timeout 60 -ErrorAction SilentlyContinue
@@ -159,7 +171,10 @@ if ($outlook) {
 # --- Install --------------------------------------------------------------------
 $exitCode = 0
 try {
-    & $installer -Force -Standort $Standort -Schrift:($Schrift -eq "Yes")
+    $installArgs = @{ Force = $true; Standort = $Standort; Schrift = ($Schrift -eq "Yes") }
+    # Passing both skips the installer's COM query of a running Outlook (could hang or prompt).
+    if ($identityName -and $identityMail) { $installArgs.DisplayName = $identityName; $installArgs.Mail = $identityMail }
+    & $installer @installArgs
 } catch {
     Write-Host "ERROR: Install-HuxSignatureClient.ps1 failed: $($_.Exception.Message)"
     $exitCode = 1

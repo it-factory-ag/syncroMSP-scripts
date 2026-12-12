@@ -4,8 +4,9 @@ Paste this whole file into Syncro under Scripting -> Scripts. No Required File
 attachment needed. Run as: logged-in user (not SYSTEM).
 
 Installs the Hux AG signature (classic Outlook) for the logged-in user: fetches
-the signature package from the Seafile share, closes Outlook gracefully, runs
-Install-HuxSignatureClient.ps1 -Force and starts Outlook again.
+the signature package from the Seafile share and runs
+Install-HuxSignatureClient.ps1 -Force. By default Outlook stays open and the
+changes take effect at its next start (CloseOutlook = Yes: close and restart).
 
 This is a thin wrapper: it pulls the current Install-HuxOutlookSignature.ps1
 from this repo and runs it, so future fixes in the repo take effect without
@@ -18,10 +19,11 @@ truth for the logic.
 # variables with these exact names override the defaults below:
 #   Standort (dropdown Auto / Winterthur / Andelfingen, default Auto: derived from the
 #     first name in the mail address, see WinterthurUsers),
-#   CloseOutlook (dropdown Yes / No, default Yes: close Outlook gracefully, start it again),
+#   CloseOutlook (dropdown No / Yes, default No: leave Outlook open, changes apply at the next
+#     Outlook start; Yes: close Outlook gracefully, install, start it again),
 #   Schrift (dropdown Yes / No, default No: set compose font to Calibri 11)
 if (-not $Standort)     { $Standort     = "Auto" }
-if (-not $CloseOutlook) { $CloseOutlook = "Yes" }
+if (-not $CloseOutlook) { $CloseOutlook = "No" }
 if (-not $Schrift)      { $Schrift      = "No" }
 
 Import-Module $env:SyncroModule
