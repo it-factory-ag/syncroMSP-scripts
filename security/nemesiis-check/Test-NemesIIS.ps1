@@ -204,6 +204,7 @@ Write-Host ""
 # ---------------------------------------------------------------- 3. Hunting
 # Only on IIS machines: without IIS there is no w3wp.exe and no webroot.
 $childHits = @(); $fileHits = @(); $fileOld = @(); $logHits = @()
+$logRejected = New-Object System.Collections.Generic.List[string]
 $leadKey = $LeadSince.ToString('yyyy-MM-dd')
 $logNoise = 0
 $incomplete = New-Object System.Collections.Generic.List[string]
@@ -288,7 +289,9 @@ if (-not $iisInstalled) {
     # redirect: traversal in the query string (file=../../.env, OpenVAS, pearcmd) is LFI
     # probing aimed at PHP and irrelevant for ASP.NET. Column positions come from the
     # #Fields header of each file, since they depend on the log config.
-    # Lines before LeadSince are only counted as info.
+    # Lines before LeadSince are only counted as info. Hits answered with 4xx or a redirect
+    # are rejected attempts (the injected code did not run): listed in the hit file, but
+    # no lead. Only hits answered otherwise (200, 500, ...) are leads.
     $cookielessPattern = '\([SAFX]\([^)]*\)\)'
     $traversalPattern = '%2e%2e|%252e|\.\.[/\\]|%5c\.\.'
     $logPattern = "$cookielessPattern|$traversalPattern"
@@ -321,17 +324,21 @@ if (-not $iisInstalled) {
             }
             $lineDate = if ($dateIdx -ge 0) { $f[$dateIdx] } else { $log.LastWriteTime.ToString('yyyy-MM-dd') }
             if ($lineDate -lt $leadKey) { $logOld++; continue }
+            if ($statusIdx -ge 0 -and $f[$statusIdx] -match '^(4\d\d|30[1278])$') {
+                if ($logRejected.Count -lt 500) { $logRejected.Add("$($log.Name): $($m.Line)") }
+                continue
+            }
             if ($fileHitCount -lt 200) { $logHits += "$($log.Name): $($m.Line)"; $fileHitCount++ }
         }
         $logsDone++
     }
-    Write-Step "IIS logs: $logsDone of $($logs.Count) file(s) scanned ($([math]::Round(($logs | Select-Object -First $logsDone | Measure-Object Length -Sum).Sum / 1MB)) MB), $($logHits.Count) hit(s) since $leadKey, $logOld older hit(s) (info only), $logNoise scanner-noise line(s) ignored (traversal only in query, or 400/404/redirect)"
+    Write-Step "IIS logs: $logsDone of $($logs.Count) file(s) scanned ($([math]::Round(($logs | Select-Object -First $logsDone | Measure-Object Length -Sum).Sum / 1MB)) MB), $($logHits.Count) hit(s) since $leadKey not rejected (lead), $($logRejected.Count) rejected attempt(s) with 4xx/redirect (info), $logOld older hit(s) (info only), $logNoise scanner-noise line(s) ignored (traversal only in query, or 400/404/redirect)"
     foreach ($h in ($logHits | Select-Object -First 15)) { Write-Host "LOG   $(if ($h.Length -gt 300) { $h.Substring(0, 300) + '...' } else { $h })" }
 }
 
 if ($childHits.Count -gt 0) { $findings.Add("w3wp.exe started $($childHits.Count) shell/recon process(es)") }
 if ($fileHits.Count -gt 0)  { $findings.Add("$($fileHits.Count) script/config/bin file(s) changed in webroots since $leadKey (deployment or webshell?)") }
-if ($logHits.Count -gt 0)   { $findings.Add("$($logHits.Count) IIS log line(s) since $leadKey with cookieless markers, or path traversal in the URL path not answered with 400/404/redirect") }
+if ($logHits.Count -gt 0)   { $findings.Add("$($logHits.Count) IIS log line(s) since $leadKey with cookieless markers or path traversal, NOT rejected (status other than 4xx/redirect)") }
 foreach ($i in $incomplete) { $findings.Add("INCOMPLETE: $i") }
 
 # ---------------------------------------------------------------- Final verdict
@@ -341,13 +348,13 @@ Write-Host "VERDICT: $verdict - $reason"
 foreach ($f in $findings) { Write-Host "  LEAD: $f" }
 
 # Full hit lists as a file on the asset (Syncro truncates output at ~10'000 chars).
-if ($childHits.Count + $fileHits.Count + $fileOld.Count + $logHits.Count -gt 0) {
+if ($childHits.Count + $fileHits.Count + $fileOld.Count + $logHits.Count + $logRejected.Count -gt 0) {
     try {
         $outDir = 'C:\ProgramData\ITFactory\NemesIIS'
         New-Item -ItemType Directory -Path $outDir -Force | Out-Null
         $outFile = Join-Path $outDir "nemesiis-hunting-$(Get-Date -Format 'yyyyMMdd-HHmm').txt"
         @("VERDICT: $verdict - $reason", '', '## w3wp child processes') + $childHits +
-            @('', '## Changed webroot files') + $fileHits + @('', "## Older webroot changes (before $leadKey, info only)") + $fileOld + @('', '## IIS log hits') + $logHits |
+            @('', '## Changed webroot files') + $fileHits + @('', "## Older webroot changes (before $leadKey, info only)") + $fileOld + @('', '## IIS log hits, not rejected (leads)') + $logHits + @('', '## IIS log hits rejected with 4xx/redirect (attempts, info only)') + $logRejected |
             Set-Content -Path $outFile -Encoding UTF8
         Upload-File -FilePath $outFile
         Write-Host "Full hit lists uploaded to the asset: $outFile"
