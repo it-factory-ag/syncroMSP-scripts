@@ -13,7 +13,8 @@ Checks (each prints its result as soon as it is done, with elapsed time):
                         (4719), process creation auditing (4688) stalled, IIS logging
                         stopped per site. Gaps here mean the other checks are all you have.
    2. Webshells       - script files (.aspx, .ashx, ...) in IIS webroots changed since
-                        -Since: lone files (not part of a bulk update) and files with
+                        -Since: lone files (not part of a bulk update, i.e. a burst of
+                        BulkMinFiles+ files without a gap over BurstGapMinutes) and files with
                         typical webshell code (Process.Start, Assembly.Load, ...).
    3. IIS modules     - native global modules outside inetsrv that are not validly signed.
    4. Services        - binary not validly signed, or interpreter with suspicious args;
@@ -55,7 +56,11 @@ param(
     # "yes" = repair logging before the checks (the only part of this script that changes
     # anything): process creation auditing incl. command line (not on domain controllers:
     # a GPO would overwrite it), Security log at least 1 GB, IIS file logging per site.
-    [string]$FixLogging = "no"
+    [string]$FixLogging = "no",
+    # Webshell check: changed script files closer than this are one burst, and a burst
+    # with at least BulkMinFiles files counts as a bulk update (info, no finding).
+    [int]$BurstGapMinutes = 10,
+    [int]$BulkMinFiles = 5
 )
 
 # Script version = git blob hash of this file (same as `git hash-object <file>`), no git needed.
@@ -291,14 +296,30 @@ if (-not $iisInstalled) { Out-Line "  skipped: no IIS" } else {
             }
         }
     }
-    # Bulk updates write many files within the same minute; a webshell is usually alone.
-    # Group by the newer of write and creation time: an installer copy keeps the old write
-    # time but sets a new creation time on every file.
-    foreach ($g in ($changed | Group-Object { $(if ($_.CreationTime -gt $_.LastWriteTime) { $_.CreationTime } else { $_.LastWriteTime }).ToString('yyyy-MM-dd HH:mm') })) {
-        if ($g.Count -le 2) {
-            foreach ($f in $g.Group) { Add-Finding 'Webshell' "lone changed file $($f.FullName) ($($f.Length) bytes, written $($f.LastWriteTime.ToString('yyyy-MM-dd HH:mm')), created $($f.CreationTime.ToString('yyyy-MM-dd HH:mm')))" }
+    # Bulk updates write many files in one burst; a webshell is usually alone. Only script
+    # files are collected here, and an installer copies thousands of other files in between,
+    # so its script files trickle in over several minutes (often 1-2 per minute). Files are
+    # therefore clustered: sorted by the newer of write and creation time (an installer copy
+    # keeps the old write time but sets a new creation time), a gap of more than
+    # $BurstGapMinutes starts a new cluster. Clusters with $BulkMinFiles or more files are a
+    # bulk change (info), smaller ones are reported file by file.
+    $stamp = { param($f) if ($f.CreationTime -gt $f.LastWriteTime) { $f.CreationTime } else { $f.LastWriteTime } }
+    $sorted = @($changed | Sort-Object { & $stamp $_ })
+    $clusters = New-Object System.Collections.Generic.List[object]
+    $current = New-Object System.Collections.Generic.List[object]
+    $prev = $null
+    foreach ($f in $sorted) {
+        $t = & $stamp $f
+        if ($prev -and ($t - $prev).TotalMinutes -gt $BurstGapMinutes) { $clusters.Add($current); $current = New-Object System.Collections.Generic.List[object] }
+        $current.Add($f); $prev = $t
+    }
+    if ($current.Count -gt 0) { $clusters.Add($current) }
+    foreach ($c in $clusters) {
+        $from = (& $stamp $c[0]).ToString('yyyy-MM-dd HH:mm'); $to = (& $stamp $c[$c.Count - 1]).ToString('HH:mm')
+        if ($c.Count -lt $BulkMinFiles) {
+            foreach ($f in $c) { Add-Finding 'Webshell' "lone changed file $($f.FullName) ($($f.Length) bytes, written $($f.LastWriteTime.ToString('yyyy-MM-dd HH:mm')), created $($f.CreationTime.ToString('yyyy-MM-dd HH:mm')))" }
         } else {
-            Add-Info "Webshell bulk change $($g.Name): $($g.Count) files (update?)"
+            Add-Info "Webshell bulk change $from-${to}: $($c.Count) script files (update?)"
         }
     }
     Write-Step "webroots: $($webPaths.Count) path(s), $scanned script file(s), $($changed.Count) changed since window start"
