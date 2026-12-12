@@ -36,7 +36,16 @@ Verdict (first line after the version):
                reachable from the network                                  -> exit 0
   PATCHED      exposed, December (or later) Windows update installed, no reboot
                pending                                                     -> exit 0
-  VULNERABLE   exposed and no such update, or reboot still pending         -> exit 1 + alert
+  VULNERABLE   exposed and no such update (or reboot still pending), with a
+               high-impact service: IIS + ASP.NET (machineKey -> RCE), AD FS, Web
+               Application Proxy, Windows Admin Center                     -> exit 1 + alert
+  VULNERABLE (internal service)
+               exposed and unpatched, but only other HTTP.sys services (agents,
+               vendor tools, WinRM HTTPS, IIS without ASP.NET): memory leak without
+               a known path to code execution; fixed by normal patching    -> exit 0
+
+Alert lifecycle: every verdict except VULNERABLE closes an open IIS2Bleed alert on the
+asset (Close-Rmm-Alert, the ticket stays open), so patched assets clear themselves.
 
 Exploitation leaves no reliable trace in the IIS logs (the Range header is not logged
 by default). If a machine was exposed from the internet before the patch, rotate the
@@ -226,11 +235,22 @@ if (-not $http2Supported) {
     $exposedReason = "$($remoteBindings.Count) HTTPS binding(s) in HTTP.sys with HTTP/2$(if ($h3On) { '/3' })"
 }
 
+# High-impact services: a leak there has a known path to code execution or token forgery.
+# AD FS / WAP / WAC AppIds are not mapped, so their presence plus any non-IIS binding counts.
+$highRiskServices = @(foreach ($name in 'adfssrv', 'appproxysvc', 'ServerManagementGateway') {
+    if (Get-Service -Name $name -ErrorAction SilentlyContinue) { $knownServices[$name] }
+})
+$highRisk = @()
+if ($aspNetIis -and ($h2ClearOn -or @($remoteBindings | Where-Object App -eq 'IIS').Count -gt 0)) { $highRisk += 'IIS + ASP.NET' }
+if ($highRiskServices.Count -gt 0 -and ($h2ClearOn -or @($remoteBindings | Where-Object App -ne 'IIS').Count -gt 0)) { $highRisk += $highRiskServices }
+
 if (-not $verdict) {
     if ($patched) {
         $verdict = 'PATCHED'; $reason = "$exposedReason; fixed by $($firstFix.Title) ($($firstFix.Date.ToString('yyyy-MM-dd HH:mm')))"
     } else {
-        $verdict = 'VULNERABLE'
+        $verdict = if ($highRisk.Count -gt 0) { 'VULNERABLE' } else { 'VULNERABLE (internal service)' }
+        if ($highRisk.Count -gt 0) { $exposedReason += " ($($highRisk -join ', '))" }
+        else { $exposedReason += ' (no IIS + ASP.NET / AD FS / WAP / WAC: patch with the normal rollout)' }
         $reason = if ($monthly.Count -gt 0) { "$exposedReason; update installed but not active yet (reboot pending or no boot since)" }
                   elseif ($wuError) { "$exposedReason; Windows Update history not readable, patch state unknown" }
                   else { "$exposedReason; no monthly Windows update since 2026-12-08 in the Windows Update history" }
@@ -279,5 +299,13 @@ if ($build -in 9200, 9600) { Write-Host "NOTE: Windows Server 2012 / 2012 R2 get
 if ($verdict -eq 'VULNERABLE') {
     Rmm-Alert -Category 'IIS2Bleed' -Body "CVE-2026-145705 on ${env:COMPUTERNAME}: $verdict - $reason"
     exit 1
+}
+# Clear an alert from an earlier run (patched since, or downgraded to internal service).
+# Only the alert is closed; a ticket created from it stays open for a human.
+try {
+    Close-Rmm-Alert -Category 'IIS2Bleed' -CloseAlertTicket "false"
+    Write-Host "Open IIS2Bleed alert (if any) closed."
+} catch {
+    Write-Host "WARN: could not close IIS2Bleed alert: $($_.Exception.Message)"
 }
 exit 0

@@ -28,6 +28,10 @@ Verdict (first output line after the version):
                 still pending                                             -> exit 1 + alert
   REVIEW        hunting found something (any patch state)                 -> exit 1 + alert
 
+Alert categories: "NemesIIS" for the patch state (VULNERABLE), closed automatically by
+any later run that finds the asset NOT AFFECTED or PATCHED (Close-Rmm-Alert, the ticket
+stays open); "NemesIIS-Review" for hunting leads, never closed by the script.
+
 Hunting hits are leads, not proof: a deployment also changes webroot files, and the IIS
 log patterns are derived from the published attack chain (path traversal, cookieless
 rewrite, code injection into VB.NET compilation), not from official IoCs. Whether the
@@ -353,8 +357,27 @@ if ($childHits.Count + $fileHits.Count + $fileOld.Count + $logHits.Count -gt 0) 
 }
 Write-Step "done"
 
-if ($verdict -like 'REVIEW*' -or $verdict -eq 'VULNERABLE') {
-    Rmm-Alert -Category 'NemesIIS' -Body "CVE-2026-142748 on ${env:COMPUTERNAME}: $verdict - $reason. $($findings -join '; ')"
+# Two categories: NemesIIS (patch state, closed automatically once patched) and
+# NemesIIS-Review (hunting leads, only ever closed by a human).
+if ($verdict -like 'REVIEW*') {
+    Rmm-Alert -Category 'NemesIIS-Review' -Body "CVE-2026-142748 on ${env:COMPUTERNAME}: $verdict - $reason. $($findings -join '; ')"
+}
+if ($verdict -eq 'VULNERABLE' -or $verdict -eq 'REVIEW (VULNERABLE)') {
+    Rmm-Alert -Category 'NemesIIS' -Body "CVE-2026-142748 on ${env:COMPUTERNAME}: VULNERABLE - $reason"
     exit 1
+}
+if ($verdict -like 'REVIEW*') {
+    # Patched or not affected, but leads: the patch-state alert can go, the review alert stays.
+    try { Close-Rmm-Alert -Category 'NemesIIS' -CloseAlertTicket "false" } catch { }
+    exit 1
+}
+# Reached only for NOT AFFECTED or PATCHED without hunting leads: clear the patch-state
+# alert from an earlier run. NemesIIS-Review alerts are never closed by the script.
+# Only the alert is closed; a ticket created from it stays open for a human.
+try {
+    Close-Rmm-Alert -Category 'NemesIIS' -CloseAlertTicket "false"
+    Write-Host "Open NemesIIS alert (if any) closed."
+} catch {
+    Write-Host "WARN: could not close NemesIIS alert: $($_.Exception.Message)"
 }
 exit 0
