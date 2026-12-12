@@ -35,6 +35,7 @@ New scripts go into a topic folder: `identity/` (Entra ID, Windows Hello, sign-i
 | `identity/set_local_admin.ps1` | Adds (or removes) an Entra user to the local Administrators group of one Entra-joined device (`AzureAD\<UPN>`); for tenants without Intune; Syncro variables `UserPrincipalName` (required) and `Action` (`Add`/`Remove`) |
 | `identity/hybrid-join-repair/Repair-HybridJoin.ps1` | Checks Microsoft Entra hybrid join on a domain-joined device (prerequisite for Intune auto-enrollment); with `Action = Repair` removes the local `autoWorkplaceJoin = 0` blocker and starts the `Automatic-Device-Join` task, alerts if a GPO sets the blocker. Paste `syncro_wrapper_hybrid_join_repair.ps1` into Syncro |
 | `m365/set_outlook_autodiscover_fix.ps1` | Sets (or removes) the Outlook Autodiscover fix for the logged-in user: `ExcludeExplicitO365Endpoint` = 1 and `AlwaysUseMSOAuthForAutoDiscover` = 0 (HKCU); run as logged-in user; optional Syncro variable `Action` (`Apply`/`Remove`) |
+| `m365/hux-outlook-signature/Install-HuxOutlookSignature.ps1` | Hux AG only: installs the classic-Outlook signature for the logged-in user from the Seafile package (`Hux-Signatur-Client/`), closes Outlook gracefully and starts it again; roaming signatures off, images embedded; Syncro variables `Standort` (required), `CloseOutlook`, `Schrift`; run as logged-in user; paste `syncro_wrapper_hux_outlook_signature.ps1` into Syncro |
 | `maintenance/remove_apps/` | Removes unwanted Win32 and AppX apps based on a per-customer app list |
 | `maintenance/file-access-audit/Setup-FileAccessAudit.ps1` | One-time setup on a file server: sets SACL, grows the Security log, deploys a daily collector + weekly report script, registers scheduled tasks — file-level access statistics, no per-user monitoring; optional weekly upload to a Seafile upload link |
 | `maintenance/printers/Setup-Printer.ps1` | Generic HP Universal Print Driver (PCL6) network printer setup, parameterized by printer name/IP; per-customer `*_wrappers/` folders hold the thin wrapper scripts that call it (e.g. `vsgn_wrappers/syncro_wrapper_vsgn_d11_32.ps1` for VSGN's "D11-32 Container MFP M430f"; `hux_wrappers/` for HUX's "HP E78630z Andelfingen", incl. a second "Briefpapier" (letterhead) queue sharing the same port) |
@@ -151,6 +152,19 @@ Nightly Explorer restart for terminal servers whose sessions get slower over the
 Log: `C:\ProgramData\ITFactory\ExplorerRestart\restart.log` (one line per session with memory/handles before the restart, last 500 kept). Local test as SYSTEM: `Test-Local.ps1 -Users <name>` with `Mock-SyncroModule.psm1` (only `Rmm-Alert` is mocked, the restart is real).
 
 ---
+
+### `m365/hux-outlook-signature/Install-HuxOutlookSignature.ps1`
+
+Hux AG only. Installs the Hux signature (classic Outlook) for the logged-in user without the user having to do anything. Paste `syncro_wrapper_hux_outlook_signature.ps1` into Syncro, **Run as: logged-in user** (the script refuses to run as SYSTEM, the signature lives in `%APPDATA%` and HKCU).
+
+1. Downloads `/Hux-Signatur-Client/` from the public Seafile share (`https://cloud-storage.itfactory.ch/d/3370c7a0d3894baf90d0/`) into `%TEMP%`. The package itself is maintained in `ifa-helper-scripts` (`email_signature/hux/`) and uploaded to the share by hand.
+2. If Outlook is open: closes it gracefully (`CloseMainWindow`, up to 60 s). It never kills Outlook; if it doesn't close (open dialog, unsaved draft), the run stops with exit 1 and nothing is changed.
+3. Runs `Install-HuxSignatureClient.ps1 -Force -Standort <Standort>`: name and mail from the Office account / UPN, signature named after the initials (`franziska.hux@hux.ch` -> `FH`), set as default, roaming signatures off (`DisableRoamingSignatures` = 1, per user; `Set-OrganizationConfig -PostponeRoamingSignaturesUntilLater` does not affect classic Outlook), `Send Pictures With Document` = 1 so logo and banner are embedded instead of sent as `file:///` links.
+4. Starts Outlook again if it was open, removes the temp folder.
+
+Syncro variables (all dropdowns): `Standort` (`Winterthur` / `Andelfingen`, required: which address is printed first), `CloseOutlook` (`Yes` / `No`, default `Yes`; with `No` and Outlook open the run stops), `Schrift` (`Yes` / `No`, default `No`: compose font Calibri 11). Exit 0 on success, exit 1 with an `ERROR` line otherwise (no `Rmm-Alert`). No asset fields.
+
+Signatures already uploaded to the mailbox by roaming (visible in Outlook on the web) are not removed by switching roaming off.
 
 ### `m365/set_outlook_autodiscover_fix.ps1`
 
