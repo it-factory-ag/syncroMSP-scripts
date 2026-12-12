@@ -203,7 +203,7 @@ Write-Host ""
 
 # ---------------------------------------------------------------- 3. Hunting
 # Only on IIS machines: without IIS there is no w3wp.exe and no webroot.
-$childHits = @(); $fileHits = @(); $fileOld = @(); $logHits = @()
+$childHits = @(); $fileHits = @(); $fileOld = @(); $fileBulk = @(); $fileAfterPatch = @(); $logHits = @()
 $logRejected = New-Object System.Collections.Generic.List[string]
 $leadKey = $LeadSince.ToString('yyyy-MM-dd')
 $logNoise = 0
@@ -266,20 +266,47 @@ if (-not $iisInstalled) {
     Write-Step "process audit sources with events: $(if ($auditSources) { $auditSources -join ', ' } else { 'none (4688 auditing off, no Sysmon): w3wp child processes NOT checked' })"
     foreach ($h in ($childHits | Select-Object -First 15)) { Write-Host "CHILD $h" }
 
-    # 3b. Files changed in the webroots.
+    # 3b. Files changed in the webroots. Time stamp = newer of write and creation time
+    # (an installer copy keeps the old write time but sets a new creation time).
     $webPaths = @($sites | ForEach-Object { $_.AllPaths } | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique)
+    $changedFiles = New-Object System.Collections.Generic.List[object]
     foreach ($p in $webPaths) {
         if ((Get-RemainingSec) -le 0) { $incomplete.Add("webroot scan stopped before $p"); break }
-        $fileHits += Get-ChildItem -Path $p -Recurse -File -Force -ErrorAction SilentlyContinue -Include *.aspx, *.ashx, *.asmx, *.asax, *.ascx, *.cshtml, *.vbhtml, *.config, *.dll, *.exe, *.ps1 |
-            Where-Object { $_.LastWriteTime -ge $since -or $_.CreationTime -ge $since } |
-            ForEach-Object { "$($_.LastWriteTime.ToString('yyyy-MM-dd HH:mm')) $($_.FullName)" }
+        foreach ($f in (Get-ChildItem -Path $p -Recurse -File -Force -ErrorAction SilentlyContinue -Include *.aspx, *.ashx, *.asmx, *.asax, *.ascx, *.cshtml, *.vbhtml, *.config, *.dll, *.exe, *.ps1 |
+                Where-Object { $_.LastWriteTime -ge $since -or $_.CreationTime -ge $since })) {
+            $t = if ($f.CreationTime -gt $f.LastWriteTime) { $f.CreationTime } else { $f.LastWriteTime }
+            $changedFiles.Add([pscustomobject]@{ Time = $t; Text = "$($t.ToString('yyyy-MM-dd HH:mm')) $($f.FullName)" })
+        }
     }
-    # Split by date: only changes from LeadSince on are leads (sortable 'yyyy-MM-dd HH:mm' prefix).
+    # Leads are only changes from LeadSince on, before the patch install (see cut-off below), and not part of a bulk change: sorted by
+    # time, a gap over 10 minutes starts a new cluster, a cluster of 5+ files is an update.
     $leadKey = $LeadSince.ToString('yyyy-MM-dd')
-    $fileOld = @($fileHits | Where-Object { $_.Substring(0, 10) -lt $leadKey })
-    $fileHits = @($fileHits | Where-Object { $_.Substring(0, 10) -ge $leadKey })
-    Write-Step "webroots: $($webPaths.Count) path(s), $($fileHits.Count) changed file(s) since $leadKey, $($fileOld.Count) older (info only)"
+    # Cut-off: 30 minutes before the .NET update entry in the WU history. The update itself
+    # rewrites web.config files shortly before its entry (Exchange: 13:52 for an install
+    # logged 13:55), so later changes count as update / post-patch work. Trade-off: the
+    # gap between install and reboot (still vulnerable) is info only, not a lead.
+    $patchActiveAt = $null
+    if ($patched) {
+        $installedAt = ($netUpdates | Sort-Object Date | Select-Object -First 1).Date
+        $patchActiveAt = [datetime]$installedAt.AddMinutes(-30)
+        Write-Step "webroot cut-off $($patchActiveAt.ToString('yyyy-MM-dd HH:mm')) (30 min before the .NET update entry): later changes are info only"
+    }
+    $fileOld = @($changedFiles | Where-Object { $_.Time -lt $LeadSince } | ForEach-Object Text)
+    $fileAfterPatch = @($changedFiles | Where-Object { $patchActiveAt -and $_.Time -ge $patchActiveAt } | ForEach-Object Text)
+    $window = @($changedFiles | Where-Object { $_.Time -ge $LeadSince -and -not ($patchActiveAt -and $_.Time -ge $patchActiveAt) } | Sort-Object Time)
+    $fileHits = @(); $fileBulk = @()
+    $cluster = New-Object System.Collections.Generic.List[object]; $prev = $null
+    foreach ($c in @($window) + @($null)) {
+        if ($null -eq $c -or ($prev -and ($c.Time - $prev).TotalMinutes -gt 10)) {
+            if ($cluster.Count -ge 5) { $fileBulk += @($cluster | ForEach-Object Text) } else { $fileHits += @($cluster | ForEach-Object Text) }
+            $cluster = New-Object System.Collections.Generic.List[object]
+        }
+        if ($null -ne $c) { $cluster.Add($c); $prev = $c.Time }
+    }
+    Write-Step "webroots: $($webPaths.Count) path(s), $($fileHits.Count) lone change(s) since $leadKey before the patch (lead), $($fileBulk.Count) in bulk changes, $($fileAfterPatch.Count) after the patch, $($fileOld.Count) older (info only)"
     foreach ($h in ($fileHits | Select-Object -First 15)) { Write-Host "FILE  $h" }
+    foreach ($h in ($fileBulk | Select-Object -First 3))  { Write-Host "info: bulk change $h" }
+    foreach ($h in ($fileAfterPatch | Select-Object -First 3)) { Write-Host "info: after patch $h" }
     foreach ($h in ($fileOld  | Select-Object -First 5))  { Write-Host "info: older change $h" }
 
     # 3c. IIS logs, newest first (the days after the 2026-12-08 patch matter most).
@@ -337,7 +364,7 @@ if (-not $iisInstalled) {
 }
 
 if ($childHits.Count -gt 0) { $findings.Add("w3wp.exe started $($childHits.Count) shell/recon process(es)") }
-if ($fileHits.Count -gt 0)  { $findings.Add("$($fileHits.Count) script/config/bin file(s) changed in webroots since $leadKey (deployment or webshell?)") }
+if ($fileHits.Count -gt 0)  { $findings.Add("$($fileHits.Count) script/config/bin file(s) changed alone (not in a bulk update) in webroots since $leadKey, before the patch was active (deployment or webshell?)") }
 if ($logHits.Count -gt 0)   { $findings.Add("$($logHits.Count) IIS log line(s) since $leadKey with cookieless markers or path traversal, NOT rejected (status other than 4xx/redirect)") }
 foreach ($i in $incomplete) { $findings.Add("INCOMPLETE: $i") }
 
@@ -348,13 +375,13 @@ Write-Host "VERDICT: $verdict - $reason"
 foreach ($f in $findings) { Write-Host "  LEAD: $f" }
 
 # Full hit lists as a file on the asset (Syncro truncates output at ~10'000 chars).
-if ($childHits.Count + $fileHits.Count + $fileOld.Count + $logHits.Count + $logRejected.Count -gt 0) {
+if ($childHits.Count + $fileHits.Count + $fileBulk.Count + $fileAfterPatch.Count + $fileOld.Count + $logHits.Count + $logRejected.Count -gt 0) {
     try {
         $outDir = 'C:\ProgramData\ITFactory\NemesIIS'
         New-Item -ItemType Directory -Path $outDir -Force | Out-Null
         $outFile = Join-Path $outDir "nemesiis-hunting-$(Get-Date -Format 'yyyyMMdd-HHmm').txt"
         @("VERDICT: $verdict - $reason", '', '## w3wp child processes') + $childHits +
-            @('', '## Changed webroot files') + $fileHits + @('', "## Older webroot changes (before $leadKey, info only)") + $fileOld + @('', '## IIS log hits, not rejected (leads)') + $logHits + @('', '## IIS log hits rejected with 4xx/redirect (attempts, info only)') + $logRejected |
+            @('', '## Lone webroot changes before the patch (leads)') + $fileHits + @('', '## Bulk webroot changes (5+ files within 10 min gaps, info only)') + $fileBulk + @('', '## Webroot changes after the patch was active (info only)') + $fileAfterPatch + @('', "## Older webroot changes (before $leadKey, info only)") + $fileOld + @('', '## IIS log hits, not rejected (leads)') + $logHits + @('', '## IIS log hits rejected with 4xx/redirect (attempts, info only)') + $logRejected |
             Set-Content -Path $outFile -Encoding UTF8
         Upload-File -FilePath $outFile
         Write-Host "Full hit lists uploaded to the asset: $outFile"
