@@ -17,14 +17,15 @@ truth for the logic.
 # No param() block on purpose: Syncro injects Script Variables as plain assignments at the
 # top of the script, which would push param() off the first line and break it. Syncro
 # variables with these exact names override the defaults below:
-#   Standort (dropdown Auto / Winterthur / Andelfingen, default Auto: derived from the
+#   Location (dropdown Auto / Winterthur / Andelfingen, default Auto: derived from the
 #     first name in the mail address, see WinterthurUsers),
 #   CloseOutlook (dropdown No / Yes, default No: leave Outlook open, changes apply at the next
 #     Outlook start; Yes: close Outlook gracefully, install, start it again),
-#   Schrift (dropdown Yes / No, default No: set compose font to Calibri 11)
-if (-not $Standort)     { $Standort     = "Auto" }
+#   SetFont (dropdown No / Yes, default No: set the Outlook compose font to Calibri 11;
+#     optional, leave the variable out in Syncro unless wanted)
+if (-not $Location)     { $Location     = "Auto" }
 if (-not $CloseOutlook) { $CloseOutlook = "No" }
-if (-not $Schrift)      { $Schrift      = "No" }
+if (-not $SetFont)      { $SetFont      = "No" }
 
 Import-Module $env:SyncroModule
 
@@ -38,7 +39,7 @@ try {
     $webClient.Headers.Add("Cache-Control", "no-cache, no-store")
     $webClient.Headers.Add("Pragma", "no-cache")
     $webClient.DownloadFile($url, $localCopy)
-    & $localCopy -Standort $Standort -CloseOutlook $CloseOutlook -Schrift $Schrift
+    & $localCopy -Location $Location -CloseOutlook $CloseOutlook -SetFont $SetFont
     exit $LASTEXITCODE
 }
 catch {
