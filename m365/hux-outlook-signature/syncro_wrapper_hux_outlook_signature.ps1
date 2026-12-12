@@ -16,10 +16,11 @@ truth for the logic.
 # No param() block on purpose: Syncro injects Script Variables as plain assignments at the
 # top of the script, which would push param() off the first line and break it. Syncro
 # variables with these exact names override the defaults below:
-#   Standort (required, dropdown Winterthur / Andelfingen: address printed first),
+#   Standort (dropdown Auto / Winterthur / Andelfingen, default Auto: derived from the
+#     first name in the mail address, see WinterthurUsers),
 #   CloseOutlook (dropdown Yes / No, default Yes: close Outlook gracefully, start it again),
 #   Schrift (dropdown Yes / No, default No: set compose font to Calibri 11)
-if (-not $Standort)     { $Standort     = "" }
+if (-not $Standort)     { $Standort     = "Auto" }
 if (-not $CloseOutlook) { $CloseOutlook = "Yes" }
 if (-not $Schrift)      { $Schrift      = "No" }
 

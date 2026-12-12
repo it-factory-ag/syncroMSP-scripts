@@ -9,7 +9,12 @@ How:
      (CloseMainWindow, waits up to 60 s). Never kills it: if it does not close
      (e.g. an unsaved draft dialog), the run stops with exit 1 and nothing is
      changed. With CloseOutlook = No and Outlook open, it also stops.
-  4. Runs Install-HuxSignatureClient.ps1 -Force -Standort <Standort>: name and
+  4. Standort: with Standort = Auto (default) it is derived from the user: the
+     first name (mail local part before the dot, e.g. markus.x@hux.ch -> markus)
+     is looked up in WinterthurUsers (default: markus, claudia) -> Winterthur,
+     everyone else -> Andelfingen. Mail comes from the Office identity
+     (@hux.ch) or the Windows/Entra UPN. Winterthur / Andelfingen force it.
+     Runs Install-HuxSignatureClient.ps1 -Force -Standort <Standort>: name and
      mail come from the Office account / UPN, the signature is named after the
      initials (franziska.hux@hux.ch -> FH), roaming signatures are switched off
      and "Send Pictures With Document" is set to 1 (images embedded, not linked).
@@ -27,7 +32,8 @@ into Syncro, so it may use a param() block.
 #>
 
 param(
-    [string]$Standort = "",
+    [string]$Standort = "Auto",
+    [string]$WinterthurUsers = "markus,claudia",
     [string]$CloseOutlook = "Yes",
     [string]$Schrift = "No",
     [string]$ShareUrl = "https://cloud-storage.itfactory.ch/d/3370c7a0d3894baf90d0/",
@@ -63,8 +69,31 @@ Write-Host "User: $($identity.Name)"
 if ($identity.User.Value -eq "S-1-5-18") {
     Stop-WithError "Runs as SYSTEM. Set 'Run as' to the logged-in user in Syncro: the signature lives in the user's profile."
 }
-if ($Standort -notin @("Winterthur", "Andelfingen")) {
-    Stop-WithError "Standort must be Winterthur or Andelfingen (got '$Standort')."
+if (-not $Standort) { $Standort = "Auto" }
+if ($Standort -notin @("Auto", "Winterthur", "Andelfingen")) {
+    Stop-WithError "Standort must be Auto, Winterthur or Andelfingen (got '$Standort')."
+}
+if ($Standort -eq "Auto") {
+    # Mail of the user: Office identity (@hux.ch) first, then the Windows/Entra UPN.
+    $userMail = $null
+    try {
+        $userMail = Get-ChildItem "HKCU:\Software\Microsoft\Office\16.0\Common\Identity\Identities" -ErrorAction Stop |
+            Get-ItemProperty | Where-Object { $_.EmailAddress -match '@hux\.ch$' } |
+            Select-Object -First 1 -ExpandProperty EmailAddress
+    } catch { }
+    if (-not $userMail) {
+        $upn = whoami /upn 2>$null | Select-Object -First 1
+        if ($upn -match '^[^@\s]+@[^@\s]+$') { $userMail = $upn }
+    }
+    if (-not $userMail) {
+        Stop-WithError "Standort = Auto, but the user's mail address could not be determined (no Office identity, no UPN). Run with Standort = Winterthur or Andelfingen."
+    }
+    $firstName = ($userMail.Trim().ToLower() -split '@')[0] -split '\.' | Select-Object -First 1
+    $winterthur = @($WinterthurUsers -split '[,;\s]+' | Where-Object { $_ } | ForEach-Object { $_.Trim().ToLower() })
+    $Standort = if ($firstName -in $winterthur) { "Winterthur" } else { "Andelfingen" }
+    Write-Host "Standort (auto): $Standort (mail $userMail, first name '$firstName', Winterthur: $($winterthur -join ', '))"
+} else {
+    Write-Host "Standort (forced): $Standort"
 }
 if (-not $ShareUrl.Trim()) { $ShareUrl = "https://cloud-storage.itfactory.ch/d/3370c7a0d3894baf90d0/" }
 if ($ShareUrl.Trim() -notmatch '^(https?://[^/]+)/d/([0-9a-fA-F]+)') {
