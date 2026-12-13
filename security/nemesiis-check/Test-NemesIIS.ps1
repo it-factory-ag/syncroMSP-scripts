@@ -330,7 +330,16 @@ if (-not $iisInstalled) {
     $logOld = 0
     foreach ($log in $logs) {
         if ((Get-RemainingSec) -le 0) {
-            $incomplete.Add("IIS logs: $($logs.Count - $logsDone) older file(s) not scanned (oldest scanned: $(if ($logsDone) { $logs[$logsDone - 1].Name } else { 'none' }))")
+            # Only unscanned files that reach into the lead window (LeadSince on) make the
+            # result incomplete; older files could only add info-only hits.
+            $rest = @($logs | Select-Object -Skip $logsDone)
+            $restLead = @($rest | Where-Object LastWriteTime -ge $LeadSince)
+            $oldest = if ($logsDone) { $logs[$logsDone - 1].Name } else { 'none' }
+            if ($restLead.Count -gt 0) {
+                $incomplete.Add("IIS logs: $($restLead.Count) file(s) from $leadKey on not scanned (oldest scanned: $oldest)")
+            } else {
+                Write-Host "info: $($rest.Count) IIS log file(s) older than $leadKey not scanned (time budget; oldest scanned: $oldest)"
+            }
             break
         }
         $statusIdx = -1; $stemIdx = -1; $dateIdx = -1
