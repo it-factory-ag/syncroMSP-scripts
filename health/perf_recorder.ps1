@@ -206,10 +206,28 @@ switch ($Action) {
     # from its creation until the next file was created (the newest one until now). Only
     # files overlapping the window are read, one by one: Import-Counter over all files at
     # once failed with c0000bf7 (PDH_BINARY_LOG_CORRUPT) on HBL-SRV02. The file being written
-    # is copied first; the directory entry of an open file shows stale size/time anyway.
+    # The file being written cannot be read, not even as a copy (c0000bf7 on HBL-SRV02, a
+    # circular log is only complete once closed). If the window reaches into it, the
+    # collector is stopped for a moment, the closed file copied and the collector started
+    # again; that starts the next perf_NNNNNN.blg and loses about two seconds of samples.
     $files = @($files | Sort-Object Name)
     $tmp = Join-Path $env:TEMP "ITF_PerfReport"
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    $precopied = @{}
+    $newest = $files[-1]
+    if ($newest.CreationTime -le $end) {
+        & logman.exe stop $name 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Start-Sleep -Seconds 2
+            try {
+                Copy-Item $newest.FullName (Join-Path $tmp $newest.Name) -Force -ErrorAction Stop
+                $precopied[$newest.Name] = $true
+            } catch { Write-Host "WARNING: cannot copy $($newest.Name): $($_.Exception.Message)" }
+            $out = & logman.exe start $name 2>&1
+            if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: collector did not start again: $out  -> run Action=Start" }
+            else { Write-Host "Collector restarted to close $($newest.Name) for reading (about 2 s without samples)." }
+        }
+    }
     $sets = @()
     for ($i = 0; $i -lt $files.Count; $i++) {
         $f = $files[$i]
@@ -217,7 +235,9 @@ switch ($Action) {
         $coverTo   = if ($i + 1 -lt $files.Count) { $files[$i + 1].CreationTime } else { Get-Date }
         if ($coverFrom -gt $end -or $coverTo -lt $start) { continue }
         $copy = Join-Path $tmp $f.Name
-        try { Copy-Item $f.FullName $copy -Force -ErrorAction Stop } catch { Write-Host "WARNING: cannot copy $($f.Name): $($_.Exception.Message)"; continue }
+        if (-not $precopied.ContainsKey($f.Name)) {
+            try { Copy-Item $f.FullName $copy -Force -ErrorAction Stop } catch { Write-Host "WARNING: cannot copy $($f.Name): $($_.Exception.Message)"; continue }
+        }
         Write-Host ("Reading {0} ({1:N0} MB, {2:yyyy-MM-dd HH:mm} .. {3:yyyy-MM-dd HH:mm})" -f $f.Name, ((Get-Item $copy).Length / 1MB), $coverFrom, $coverTo)
         $got = $null
         try {
