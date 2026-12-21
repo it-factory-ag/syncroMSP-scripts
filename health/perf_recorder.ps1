@@ -199,14 +199,43 @@ switch ($Action) {
 
     Write-Host "=== Report $env:COMPUTERNAME  $($start.ToString('yyyy-MM-dd HH:mm:ss')) .. $($end.ToString('HH:mm:ss'))  ($cores logical CPUs) ==="
 
-    $wanted = @($localSystem.Values) + @($localProcess.Values) | ForEach-Object { "\\$env:COMPUTERNAME$_" }
-    try {
-        $sets = Import-Counter -Path ($files.FullName) -Counter $wanted -StartTime $start -EndTime $end -ErrorAction Stop
-    } catch {
-        Write-Host "ERROR: Import-Counter failed: $($_.Exception.Message)"
-        exit 1
+    $wanted   = @($localSystem.Values) + @($localProcess.Values) | ForEach-Object { "\\$env:COMPUTERNAME$_" }
+    $sysOnly  = @($localSystem.Values) | ForEach-Object { "\\$env:COMPUTERNAME$_" }
+
+    # Every (re)start of the collector begins a new perf_NNNNNN.blg. A file covers the time
+    # from its creation until the next file was created (the newest one until now). Only
+    # files overlapping the window are read, one by one: Import-Counter over all files at
+    # once failed with c0000bf7 (PDH_BINARY_LOG_CORRUPT) on HBL-SRV02. The file being written
+    # is copied first; the directory entry of an open file shows stale size/time anyway.
+    $files = @($files | Sort-Object Name)
+    $tmp = Join-Path $env:TEMP "ITF_PerfReport"
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    $sets = @()
+    for ($i = 0; $i -lt $files.Count; $i++) {
+        $f = $files[$i]
+        $coverFrom = $f.CreationTime
+        $coverTo   = if ($i + 1 -lt $files.Count) { $files[$i + 1].CreationTime } else { Get-Date }
+        if ($coverFrom -gt $end -or $coverTo -lt $start) { continue }
+        $copy = Join-Path $tmp $f.Name
+        try { Copy-Item $f.FullName $copy -Force -ErrorAction Stop } catch { Write-Host "WARNING: cannot copy $($f.Name): $($_.Exception.Message)"; continue }
+        Write-Host ("Reading {0} ({1:N0} MB, {2:yyyy-MM-dd HH:mm} .. {3:yyyy-MM-dd HH:mm})" -f $f.Name, ((Get-Item $copy).Length / 1MB), $coverFrom, $coverTo)
+        $got = $null
+        try {
+            $got = Import-Counter -Path $copy -Counter $wanted -StartTime $start -EndTime $end -ErrorAction Stop
+        } catch {
+            # Files recorded before the process counters were added: retry without them.
+            try {
+                $got = Import-Counter -Path $copy -Counter $sysOnly -StartTime $start -EndTime $end -ErrorAction Stop
+                Write-Host "  (no process counters in this file)"
+            } catch {
+                Write-Host "WARNING: cannot read $($f.Name): $($_.Exception.Message)"
+            }
+        }
+        if ($got) { $sets += @($got) }
     }
-    if (-not $sets) { Write-Host "No samples in this window (log may have wrapped or the recorder was not running)."; exit 1 }
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not $sets.Count) { Write-Host "No samples in this window (recorder not running then, or file unreadable, see warnings)."; exit 1 }
+    $sets = @($sets | Sort-Object Timestamp)
     Write-Host "Samples: $(@($sets).Count)  ($($sets[0].Timestamp.ToString('HH:mm:ss')) .. $($sets[-1].Timestamp.ToString('HH:mm:ss')))"
 
     # Map localized counter name (last path part, lower case) -> short key.
