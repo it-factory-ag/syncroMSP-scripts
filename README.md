@@ -21,6 +21,7 @@ New scripts go into a topic folder: `identity/` (Entra ID, Windows Hello, sign-i
 | `health/explorer-jumplist-reset/Reset-ExplorerJumpList.ps1` | Resets the Explorer jump list (`5f7b5f1e01b83767.automaticDestinations-ms`) of every user whose list exceeds a size threshold; an oversized list made Quick access take 4-7 s on HBL-SRV02. Restarts Explorer only in affected sessions, logs sizes per user for the trend. Paste `syncro_wrapper_explorer_jumplist_reset.ps1` into Syncro |
 | `health/set_explorer_quick_access.ps1` | Lets Explorer open "This PC" and hides recent files / frequent folders in Quick access for every user profile (incl. Default profile), so Explorer and Open/Save dialogs don't wait for file server entries; optional Syncro variable `Action` (`Apply`/`Remove`) |
 | `health/perf_recorder.ps1` | Records Windows performance counters every second into a circular log (logman, no install) to catch short freezes that 1-5 min monitoring averages away; `Report` shows peak seconds with top processes and event log warnings for a time window. Syncro variable `Action` (`Start`/`Status`/`Report`/`Stop`). Paste `health/syncro_wrapper_perf_recorder.ps1` into Syncro |
+| `health/dependency_probe.ps1` | Times what programs wait on every 5 s in the background (DNS per server, DC LDAP/Kerberos, SMB to NETLOGON and an optional share, TLS to Microsoft 365, ping gateway/internet) and reports slow or failed moments with their time; for stalls while CPU/disk are idle. Syncro variable `Action` (`Start`/`Status`/`Report`/`Stop`). Paste `health/syncro_wrapper_dependency_probe.ps1` into Syncro |
 | `files/copy-to-admin/Copy-ToAdminFolder.ps1` | Downloads the content of a public Seafile folder share (recursively, keeps the folder structure) into `C:\_admin` or a subfolder; Syncro variables `ShareUrl` (default: the Hux migration share), `TargetSubfolder`; paste `syncro_wrapper_copy_to_admin.ps1` into Syncro |
 | `secure-boot/patch_secure_boot.ps1` | Triggers Windows Secure Boot cert update via registry + scheduled task |
 | `secure-boot/deactivate_sure_start.ps1` | Disables HP Sure Start via BCU (HP-only) |
@@ -120,6 +121,13 @@ Quick access lists the 20 most recent files and frequent folders, mostly on file
 - `Action` = `Remove`: removes the three values, Windows default applies again
 
 Written for every user profile on the device (logged-on users directly in `HKEY_USERS`, others by mounting `NTUSER.DAT`) and the Default profile, so new users get it too. With a domain, the same values can also be set via GPO (User Configuration › Preferences › Registry). New Explorer windows pick it up; an already open Explorer may only show it after an Explorer restart or the next logon. Runs as SYSTEM, paste directly into SyncroMSP (no wrapper), also runs from a SYSTEM remote shell. Raises `Rmm-Alert` (category "Explorer Quick Access") only if a profile fails.
+
+### `health/dependency_probe.ps1`
+
+For "all programs stall now and then, mouse keeps moving, server idle" (HBL-SRV02, 12/2026): the programs wait on something outside the VM. Paste `health/syncro_wrapper_dependency_probe.ps1` into Syncro, run as SYSTEM. Script Variables:
+
+- `Action`: `Start` detects domain, DC, DNS servers and default gateway, writes `C:\ProgramData\ITFactory\DependencyProbe\probe-loop.ps1` and runs it as scheduled task `ITF_DependencyProbe` (SYSTEM, at startup and immediately). Every 5 s, 3 s timeout each: A record of the domain from every DNS server, `outlook.office365.com` via the first one, TCP 389/88 to the DC, listing `\\<DC>\NETLOGON` (and `Share` if set), TLS 1.2 handshake to `outlook.office365.com` and `login.microsoftonline.com`, ping gateway and `1.1.1.1`. One CSV per day (~2 MB), kept 14 days. `Status` shows task, config and last row. `Report` (`From`/`To`, default last 60 min, max 24 h): missing rounds, median/p95/max/failures per check and every round with a slow or failed check. `Stop` removes the task, keeps the CSVs.
+- `Share` (optional, for `Start`): UNC path the users work on, e.g. `\\HBL-SRV01\Daten`.
 
 ### `health/perf_recorder.ps1`
 
