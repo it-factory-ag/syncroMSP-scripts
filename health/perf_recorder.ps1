@@ -148,6 +148,15 @@ switch ($Action) {
 
     & logman.exe stop $name 2>&1 | Out-Null
     & logman.exe delete $name 2>&1 | Out-Null
+    # A recreated collector counts from perf_000001 again and would overwrite older logs:
+    # move them to archive\<timestamp> first (Report reads only the top folder).
+    $old = Get-Blg
+    if ($old) {
+        $arch = Join-Path $dataDir ("archive\" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        New-Item -ItemType Directory -Path $arch -Force | Out-Null
+        $old | Move-Item -Destination $arch -Force -ErrorAction SilentlyContinue
+        Write-Host "Previous logs moved to $arch"
+    }
     $interval = [TimeSpan]::FromSeconds([int]$IntervalSeconds).ToString()
     $out = & logman.exe create counter $name -cf $cfg -si $interval -f bincirc -max ([int]$MaxSizeMB) -o (Join-Path $dataDir "perf") -ow 2>&1
     if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: logman create failed: $out"; exit 1 }
@@ -214,26 +223,36 @@ switch ($Action) {
     $tmp = Join-Path $env:TEMP "ITF_PerfReport"
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     $precopied = @{}
-    $newest = $files[-1]
-    if ($newest.CreationTime -le $end) {
+    # The file being written, as logman reports it. Not derived from the numbers: Action=Start
+    # recreates the collector, which then counts from perf_000001 again (seen on HBL-SRV02).
+    $activePath = $null
+    $q = & logman.exe query $name 2>&1 | Out-String
+    if ($q -match '([A-Za-z]:\\[^\r\n]*?\.blg)') { $activePath = $Matches[1].Trim() }
+    $active = if ($activePath) { $files | Where-Object { $_.FullName -eq $activePath } | Select-Object -First 1 }
+    if ($active) {
         & logman.exe stop $name 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) {
             Start-Sleep -Seconds 2
             try {
-                Copy-Item $newest.FullName (Join-Path $tmp $newest.Name) -Force -ErrorAction Stop
-                $precopied[$newest.Name] = $true
-            } catch { Write-Host "WARNING: cannot copy $($newest.Name): $($_.Exception.Message)" }
+                Copy-Item $active.FullName (Join-Path $tmp $active.Name) -Force -ErrorAction Stop
+                $precopied[$active.Name] = $true
+            } catch { Write-Host "WARNING: cannot copy $($active.Name): $($_.Exception.Message)" }
             $out = & logman.exe start $name 2>&1
             if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: collector did not start again: $out  -> run Action=Start" }
-            else { Write-Host "Collector restarted to close $($newest.Name) for reading (about 2 s without samples)." }
+            else { Write-Host "Collector restarted to close $($active.Name) for reading (about 2 s without samples)." }
         }
+    } else {
+        Write-Host "WARNING: collector not running or its output file not found (logman query: '$activePath')."
     }
     $sets = @()
     for ($i = 0; $i -lt $files.Count; $i++) {
         $f = $files[$i]
+        $isActive = $active -and $f.FullName -eq $active.FullName
+        # Closed files: creation .. last write (a reused file name keeps its old creation
+        # time, which only widens the range; Import-Counter filters by time anyway).
         $coverFrom = $f.CreationTime
-        $coverTo   = if ($i + 1 -lt $files.Count) { $files[$i + 1].CreationTime } else { Get-Date }
-        if ($coverFrom -gt $end -or $coverTo -lt $start) { continue }
+        $coverTo   = if ($isActive) { Get-Date } else { $f.LastWriteTime.AddMinutes(1) }
+        if (-not $isActive -and ($coverFrom -gt $end -or $coverTo -lt $start)) { continue }
         $copy = Join-Path $tmp $f.Name
         if (-not $precopied.ContainsKey($f.Name)) {
             try { Copy-Item $f.FullName $copy -Force -ErrorAction Stop } catch { Write-Host "WARNING: cannot copy $($f.Name): $($_.Exception.Message)"; continue }
